@@ -1,0 +1,24 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+export interface DesktopApiRequestArgs {
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  path: string;
+  body?: unknown;
+  includeAuth?: boolean;
+}
+
+export interface DesktopApiResponse {
+  ok: boolean;
+  status: number;
+  data: unknown;
+}
+
+contextBridge.exposeInMainWorld('autotubeDesktop', {
+  getConfig: () => ipcRenderer.invoke('desktop:get-config'),
+  saveApiUrl: (apiBaseUrl: string) => ipcRenderer.invoke('desktop:save-api-url', apiBaseUrl),
+  getToken: () => ipcRenderer.invoke('desktop:get-token'),
+  setToken: (token: string | null) => ipcRenderer.invoke('desktop:set-token', token),
+  getRuntimeInfo: () => ipcRenderer.invoke('desktop:get-runtime-info'),
+  apiRequest: (args: DesktopApiRequestArgs): Promise<DesktopApiResponse> =>
+    ipcRenderer.invoke('desktop:api-request', args)
+});

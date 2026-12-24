@@ -1,0 +1,29 @@
+{
+  "name": "@autotube/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist-electron/main.js",
+  "scripts": {
+    "build": "vite build && pnpm run build:electron",
+    "build:electron": "tsc -p electron/tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist-electron',{recursive:true});fs.writeFileSync('dist-electron/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p electron/tsconfig.json --noEmit",
+    "dev": "vite",
+    "preview:electron": "pnpm build && electron ."
+  },
+  "dependencies": {
+    "@autotube/shared": "workspace:*",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.8",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "36.9.5",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

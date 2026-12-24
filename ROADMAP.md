@@ -1,0 +1,15 @@
+# ROADMAP.md — Phased Delivery Plan
+
+| Phase | Milestone | Primary Deliverables | Current State |
+|---|---|---|---|
+| **Phase 0** | Existing Project Audit | Environment audit, free cloud feasibility (`INFRASTRUCTURE.md`), GitHub skill license review, stack selection | IMPLEMENTED |
+| **Phase 1** | Application Foundation | Monorepo, PostgreSQL schema & migrations, Cloud Express API + AutoTube Shield baseline, Owner auth, Channel Config CRUD, Task Queue & Worker Heartbeat, Electron + React Desktop UI | FUNCTIONALLY VERIFIED (Local; Cloud DB/Deploy pending owner accounts) |
+| **Phase 2** | YouTube Account Integration | Google OAuth 2.0 flow, encrypted refresh tokens, channel identification, health checks, revocation/disconnect | NOT STARTED |
+| **Phase 3** | Channel Brain & AI Skills | Channel persistent memory, semantic duplicate detection, GitHub Skill Manager (`SKILL.md` inspector & registry), research engine | NOT STARTED |
+| **Phase 4** | AI Content Generation | Topic ranking with evidence, original scripts, scene storyboards, provider-independent free LLM adapters | NOT STARTED |
+| **Phase 5** | Voice & Visual Production | Piper/Kokoro TTS adapters, subtitle timing (SRT/ASS), Wikimedia/NASA/Pexels/SVG visual provenance | NOT STARTED |
+| **Phase 6** | FFmpeg Video Studio | GitHub Actions / Linux FFmpeg composition templates, Ken Burns/pan/zoom, audio norm, QA verification gate, thumbnails | NOT STARTED |
+| **Phase 7** | Publishing Automation | Approval Mode preview/approve, Autopilot policy guardrails, resumable YouTube upload, idempotency, calendar | NOT STARTED |
+| **Phase 8** | Analytics Intelligence | YouTube Analytics API retrieval, historical comparisons, careful Channel Brain learning updates | NOT STARTED |
+| **Phase 9** | AutoTube Shield Advanced | Firewall rules dashboard, anomaly detection, active sessions, audit viewer, worker isolation checks | NOT STARTED |
+| **Phase 10** | Final Hardening | Long-duration render recovery, Windows Electron installer packaging, live cloud E2E tests | NOT STARTED |

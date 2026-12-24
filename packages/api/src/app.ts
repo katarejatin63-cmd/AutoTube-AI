@@ -1,0 +1,142 @@
+import cors from 'cors';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
+import { redactString, type HealthStatusResponse } from '@autotube/shared';
+import type { AppConfig } from './config.js';
+import type { StorageRepository } from './db/types.js';
+import { createAuthRouter } from './routes/auth.js';
+import { createChannelsRouter } from './routes/channels.js';
+import { asyncRoute } from './routes/helpers.js';
+import { createShieldRouter } from './routes/shield.js';
+import { createTasksRouter } from './routes/tasks.js';
+import { createWorkersRouter } from './routes/workers.js';
+import { StructuredLogger } from './security/logger.js';
+import {
+  attachCorrelationAndLogging,
+  createShieldRateLimiters,
+  requireOwnerAuth,
+  safeRecordSecurityEvent,
+  type AuthenticatedRequest
+} from './security/shield.js';
+
+export class CorsOriginError extends Error {
+  public readonly origin: string;
+  constructor(origin: string) {
+    super(`Origin ${origin} is not permitted by AutoTube Shield CORS policy`);
+    this.name = 'CorsOriginError';
+    this.origin = origin;
+  }
+}
+
+export interface CreateAppOptions {
+  config: AppConfig;
+  repo: StorageRepository;
+  logger?: StructuredLogger;
+}
+
+export function createApp({ config, repo, logger = new StructuredLogger() }: CreateAppOptions): Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use(attachCorrelationAndLogging(logger));
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'none'"],
+          frameAncestors: ["'none'"]
+        }
+      }
+    })
+  );
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        if (config.allowedOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new CorsOriginError(origin));
+      },
+      credentials: false,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Correlation-Id', 'X-Worker-Token']
+    })
+  );
+
+  app.use(express.json({ limit: '100kb' }));
+
+  const { globalLimiter, authLimiter } = createShieldRateLimiters(config, repo, logger);
+  app.use('/api/', globalLimiter);
+
+  app.get(
+    '/api/health',
+    asyncRoute(async (_req, res) => {
+      const dbHealth = await repo.ping();
+      const body: HealthStatusResponse = {
+        status: dbHealth.connected ? 'ok' : 'degraded',
+        service: 'autotube-cloud-api',
+        version: '0.1.0',
+        database: dbHealth,
+        timestamp: new Date().toISOString()
+      };
+      res.status(dbHealth.connected ? 200 : 503).json(body);
+    })
+  );
+
+  app.use('/api/v1/auth', createAuthRouter(config, repo, logger, authLimiter));
+  app.use('/api/v1/channels', createChannelsRouter(repo, logger));
+  app.use('/api/v1/tasks', createTasksRouter(repo, logger));
+  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));
+  app.use('/api/v1/shield', createShieldRouter(repo, logger));
+
+  app.get(
+    '/api/v1/overview',
+    requireOwnerAuth(repo, logger),
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
+      const overview = await repo.getOverviewForUser(req.authUser!.id);
+      res.json(overview);
+    })
+  );
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Endpoint not found' });
+  });
+
+  app.use(async (err: unknown, req: AuthenticatedRequest, res: Response, _next: NextFunction) => {
+    if (err instanceof CorsOriginError) {
+      await safeRecordSecurityEvent(repo, logger, {
+        eventType: 'CORS_ORIGIN_BLOCKED',
+        severity: 'high',
+        source: 'autotube_shield_cors',
+        ipAddress: req.ip ?? null,
+        details: { origin: err.origin, path: req.path, correlationId: req.correlationId }
+      });
+      res.status(403).json({ error: 'CORS_ORIGIN_BLOCKED', message: 'Origin blocked by AutoTube Shield' });
+      return;
+    }
+
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      await safeRecordSecurityEvent(repo, logger, {
+        eventType: 'MALFORMED_JSON_PAYLOAD',
+        severity: 'low',
+        source: 'autotube_shield_parser',
+        ipAddress: req.ip ?? null,
+        details: { path: req.path, correlationId: req.correlationId }
+      });
+      res.status(400).json({ error: 'INVALID_JSON', message: 'Malformed JSON request body' });
+      return;
+    }
+
+    const msg = redactString(err instanceof Error ? err.message : 'Unexpected server error');
+    logger.error('unhandled_api_error', { error: msg, path: req.path }, req.correlationId);
+    res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Internal server error' });
+  });
+
+  return app;
+}

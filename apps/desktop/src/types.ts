@@ -1,0 +1,39 @@
+export type NavSection =
+  | 'overview'
+  | 'channels'
+  | 'channel_brain'
+  | 'content_planner'
+  | 'video_studio'
+  | 'video_library'
+  | 'calendar'
+  | 'automation'
+  | 'analytics'
+  | 'skills'
+  | 'shield'
+  | 'settings';
+
+export interface DesktopBridge {
+  getConfig: () => Promise<{ apiBaseUrl: string; hasToken: boolean; keyringAvailable: boolean }>;
+  saveApiUrl: (apiBaseUrl: string) => Promise<{ apiBaseUrl: string }>;
+  getToken: () => Promise<string | null>;
+  setToken: (token: string | null) => Promise<{ ok: boolean }>;
+  getRuntimeInfo: () => Promise<{
+    platform: string;
+    arch: string;
+    electronVersion: string;
+    chromeVersion: string;
+    appVersion: string;
+  }>;
+  apiRequest: (args: {
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    path: string;
+    body?: unknown;
+    includeAuth?: boolean;
+  }) => Promise<{ ok: boolean; status: number; data: unknown }>;
+}
+
+declare global {
+  interface Window {
+    autotubeDesktop?: DesktopBridge;
+  }
+}

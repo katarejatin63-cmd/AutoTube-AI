@@ -1,0 +1,11 @@
+# DECISIONS.md — Architecture Decision Records (ADR)
+
+| ID | Decision | Rationale | Status |
+|---|---|---|---|
+| ADR-001 | **pnpm Monorepo (`packages/*`, `apps/desktop`)** | Clean module boundaries between shared contracts, cloud API, cloud worker, and desktop UI without microservice overhead; `node-linker=hoisted` ensures Windows Electron compatibility. | Accepted |
+| ADR-002 | **PostgreSQL (`pg`) + Raw Versioned SQL Migrations + `node:sqlite` Test Fallback** | Targets Supabase/Neon PostgreSQL directly via standard SQL migrations without heavy ORM lock-in; built-in Node 24 `node:sqlite` allows deterministic offline integration testing at ₹0 without local Postgres installation. | Accepted |
+| ADR-003 | **Split Cloud Compute: Render Free API + Cloudflare Cron + GitHub Actions Worker** | Render Free prohibits dedicated background workers and OOMs on 8-min FFmpeg (512 MB RAM). GitHub Actions (`ubuntu-latest`, 7 GB RAM, native `apt` FFmpeg, 2,000 free mins/mo private) solves heavy rendering at ₹0 without Docker or a credit card. | Accepted |
+| ADR-004 | **Declarative `SKILL.md` Adapter First (No Arbitrary Code Execution)** | Without Docker, executing untrusted third-party scripts from GitHub in a naive subprocess is unsafe. Adopt `SKILL.md` declarative prompt/schema skills with static security inspection and disabled executable plugins until OS sandbox isolation is verified. | Accepted |
+| ADR-005 | **Native `node:crypto` Auth & AES-256-GCM Token Vault** | Password hashing (`scrypt` + `timingSafeEqual`), HMAC-SHA256 signed session tokens, and AES-256-GCM encryption for future YouTube OAuth refresh tokens implemented using Node 24 stdlib to minimize third-party auth CVEs. | Accepted |
+| ADR-006 | **Custom Modular CSS Dark Theme (No Heavy UI Kit)** | Avoids Tailwind/PostCSS/component-library bloat; delivers crisp dark slate UI with restrained blue/violet accents and zero unnecessary animations. | Accepted |
+| ADR-007 | **Piper/Kokoro Primary TTS; Edge-TTS Disabled by Default** | Piper (GPL-3.0 standalone binary + verified CC voices) and Kokoro (Apache-2.0) run offline in cloud workers with zero rate limits or consumer-endpoint ToS violations unlike Edge-TTS. | Accepted |

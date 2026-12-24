@@ -1,0 +1,19 @@
+{
+  "name": "autotube-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AutoTube AI — Autonomous YouTube Intelligence & Video Production System",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @autotube/shared build && pnpm --filter @autotube/api build && pnpm --filter @autotube/worker build && pnpm --filter @autotube/desktop build",
+    "test": "pnpm --filter @autotube/shared test && pnpm --filter @autotube/api test && pnpm --filter @autotube/worker test",
+    "typecheck": "pnpm --filter @autotube/shared build && pnpm -r typecheck",
+    "dev:api": "pnpm --filter @autotube/api dev",
+    "dev:desktop": "pnpm --filter @autotube/desktop dev",
+    "worker:once": "pnpm --filter @autotube/worker start -- --once"
+  }
+}
