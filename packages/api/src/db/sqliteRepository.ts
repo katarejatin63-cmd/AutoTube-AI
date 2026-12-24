@@ -12,6 +12,7 @@ import {
   type CreateTaskInput,
   type DashboardOverviewResponse,
   type SecurityEventRecord,
+  type StorageAssetCategory,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
@@ -23,6 +24,7 @@ import {
   buildChannelConfigPayload,
   mapChannelRow,
   mapSecurityEventRow,
+  mapStorageObjectRow,
   mapTaskEventRow,
   mapTaskRow,
   mapUserSummary,
@@ -30,8 +32,11 @@ import {
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
 import type {
+  BootstrapResult,
   CreateTaskResult,
+  LeaseMutationResult,
   StorageHealth,
+  StorageObjectRecord,
   StorageRepository,
   StoredSessionRecord,
   StoredUserRecord
@@ -101,6 +106,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   skill_refs_json TEXT NOT NULL DEFAULT '[]',
   resource_reqs_json TEXT NOT NULL DEFAULT '{}',
   permission_state TEXT NOT NULL DEFAULT 'authorized_owner',
+  leased_by_worker_id TEXT,
+  lease_expires_at TEXT,
+  heartbeat_at TEXT,
+  timeout_sec INTEGER NOT NULL DEFAULT 1800,
   idempotency_key TEXT NOT NULL UNIQUE,
   deadline_at TEXT,
   retry_count INTEGER NOT NULL DEFAULT 0,
@@ -130,6 +139,30 @@ CREATE TABLE IF NOT EXISTS worker_heartbeats (
   status TEXT NOT NULL DEFAULT 'online',
   last_seen_at TEXT NOT NULL,
   started_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS worker_dispatch_runs (
+  id TEXT PRIMARY KEY,
+  dispatched_at TEXT NOT NULL,
+  trigger_source TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS storage_objects (
+  id TEXT PRIMARY KEY,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  project_id TEXT,
+  category TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  object_key TEXT NOT NULL UNIQUE,
+  size_bytes INTEGER NOT NULL,
+  mime_type TEXT NOT NULL,
+  checksum_sha256 TEXT NOT NULL,
+  expires_at TEXT,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS security_events (
@@ -165,6 +198,21 @@ export class SqliteDevRepository implements StorageRepository {
     }
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(SQLITE_SCHEMA_SQL);
+    // Ensure older local dev SQLite files receive Phase 1.1 lease columns idempotently
+    const cols = this.db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
+    const existingNames = new Set(cols.map((c) => c.name));
+    if (!existingNames.has('leased_by_worker_id')) {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN leased_by_worker_id TEXT`);
+    }
+    if (!existingNames.has('lease_expires_at')) {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN lease_expires_at TEXT`);
+    }
+    if (!existingNames.has('heartbeat_at')) {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN heartbeat_at TEXT`);
+    }
+    if (!existingNames.has('timeout_sec')) {
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN timeout_sec INTEGER NOT NULL DEFAULT 1800`);
+    }
   }
 
   async ping(): Promise<StorageHealth> {
@@ -193,22 +241,50 @@ export class SqliteDevRepository implements StorageRepository {
     return Number(row?.count ?? 0);
   }
 
-  async createOwnerUser(input: {
-    id: string;
+  async bootstrapOwnerIfEmpty(input: {
+    userId: string;
     email: string;
     displayName: string | null;
     passwordHash: string;
-  }): Promise<UserSummary> {
-    const now = new Date().toISOString();
-    this.getDb()
-      .prepare(
+    sessionId: string;
+    tokenHash: string;
+    userAgent: string | null;
+    ipAddress: string | null;
+    expiresAt: string;
+  }): Promise<BootstrapResult> {
+    const db = this.getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number };
+      if (Number(row?.count ?? 0) > 0) {
+        db.exec('ROLLBACK');
+        return { status: 'already_exists' };
+      }
+      const now = new Date().toISOString();
+      db.prepare(
         `INSERT INTO users (id, email, display_name, password_hash, auth_provider, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'local_owner', ?, ?)`
-      )
-      .run(input.id, input.email.toLowerCase(), input.displayName, input.passwordHash, now, now);
-    const created = await this.findUserById(input.id);
-    if (!created) throw new Error('Failed to read created owner user');
-    return created;
+      ).run(input.userId, input.email.toLowerCase(), input.displayName, input.passwordHash, now, now);
+      db.prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        input.sessionId,
+        input.userId,
+        input.tokenHash,
+        input.userAgent,
+        input.ipAddress,
+        input.expiresAt,
+        now
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const created = await this.findUserById(input.userId);
+    if (!created) throw new Error('Failed to read bootstrapped owner user');
+    return { status: 'created', user: created };
   }
 
   async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
@@ -443,6 +519,13 @@ export class SqliteDevRepository implements StorageRepository {
     return mapTaskRow(row, events);
   }
 
+  async countQueuedTasks(): Promise<number> {
+    const row = this.getDb().prepare(`SELECT COUNT(*) AS count FROM tasks WHERE state = 'QUEUED'`).get() as {
+      count: number;
+    };
+    return Number(row?.count ?? 0);
+  }
+
   async createTask(userId: string, input: CreateTaskInput): Promise<CreateTaskResult> {
     const db = this.getDb();
     const existing = db
@@ -512,12 +595,15 @@ export class SqliteDevRepository implements StorageRepository {
       userId = String(row.user_id);
       assertValidTaskTransition(row.state as TaskState, nextState);
       const now = new Date().toISOString();
+      const clearLease = nextState === 'CANCELLED' || nextState === 'ANALYZED' || nextState === 'FAILED' || nextState === 'BLOCKED';
       db.prepare(
         `UPDATE tasks
          SET state = ?,
              error_info = COALESCE(?, error_info),
              cancelled_at = COALESCE(?, cancelled_at),
              result_evidence_json = COALESCE(?, result_evidence_json),
+             leased_by_worker_id = CASE WHEN ? = 1 THEN NULL ELSE leased_by_worker_id END,
+             lease_expires_at = CASE WHEN ? = 1 THEN NULL ELSE lease_expires_at END,
              updated_at = ?
          WHERE id = ?`
       ).run(
@@ -525,6 +611,8 @@ export class SqliteDevRepository implements StorageRepository {
         options?.errorInfo ?? null,
         options?.cancelledAt ?? null,
         options?.resultEvidence ? JSON.stringify(redactSensitiveData(options.resultEvidence)) : null,
+        clearLease ? 1 : 0,
+        clearLease ? 1 : 0,
         now,
         taskId
       );
@@ -546,7 +634,7 @@ export class SqliteDevRepository implements StorageRepository {
     return userId ? this.getTaskById(userId, taskId) : null;
   }
 
-  async claimNextQueuedTask(workerId: string): Promise<TaskRecord | null> {
+  async claimNextQueuedTask(workerId: string, leaseSeconds = 300): Promise<TaskRecord | null> {
     const db = this.getDb();
     let claimedId: string | null = null;
     let userId: string | null = null;
@@ -561,18 +649,235 @@ export class SqliteDevRepository implements StorageRepository {
       }
       claimedId = String(row.id);
       userId = String(row.user_id);
-      const now = new Date().toISOString();
-      db.prepare(`UPDATE tasks SET state = 'RUNNING', updated_at = ? WHERE id = ?`).run(now, claimedId);
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+      db.prepare(
+        `UPDATE tasks
+         SET state = 'RUNNING',
+             leased_by_worker_id = ?,
+             lease_expires_at = ?,
+             heartbeat_at = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(workerId, leaseExpiresAt, nowIso, nowIso, claimedId);
       db.prepare(
         `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
          VALUES (?, ?, 'LEASE_CLAIMED', ?, ?)`
-      ).run(crypto.randomUUID(), claimedId, JSON.stringify({ workerId }), now);
+      ).run(crypto.randomUUID(), claimedId, JSON.stringify({ workerId, leaseExpiresAt }), nowIso);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
     return claimedId && userId ? this.getTaskById(userId, claimedId) : null;
+  }
+
+  async renewTaskLease(
+    taskId: string,
+    workerId: string,
+    leaseSeconds: number,
+    progressNote?: string
+  ): Promise<LeaseMutationResult> {
+    const db = this.getDb();
+    let userId: string | null = null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId) as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('ROLLBACK');
+        return { status: 'not_found' };
+      }
+      userId = String(row.user_id);
+      const currentState = row.state as TaskState;
+      if (currentState !== 'RUNNING') {
+        db.exec('ROLLBACK');
+        return { status: 'invalid_state', currentState };
+      }
+      const owner = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+      if (owner !== workerId) {
+        db.exec('ROLLBACK');
+        return { status: 'lease_ownership_mismatch', currentOwner: owner };
+      }
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const nextExpiry = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+      db.prepare(`UPDATE tasks SET lease_expires_at = ?, heartbeat_at = ?, updated_at = ? WHERE id = ?`).run(
+        nextExpiry,
+        nowIso,
+        nowIso,
+        taskId
+      );
+      if (progressNote) {
+        db.prepare(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
+           VALUES (?, ?, 'WORKER_HEARTBEAT', ?, ?)`
+        ).run(crypto.randomUUID(), taskId, JSON.stringify({ workerId, progressNote, leaseExpiresAt: nextExpiry }), nowIso);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const task = await this.getTaskById(userId!, taskId);
+    return { status: 'updated', task: task! };
+  }
+
+  async completeLeasedTask(
+    taskId: string,
+    workerId: string,
+    nextState: 'RUNNING' | 'ANALYZED' | 'FAILED' | 'BLOCKED',
+    options?: {
+      retryable?: boolean;
+      verificationEvidence?: Record<string, unknown>;
+      errorInfo?: string | null;
+    }
+  ): Promise<LeaseMutationResult> {
+    const db = this.getDb();
+    let userId: string | null = null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId) as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('ROLLBACK');
+        return { status: 'not_found' };
+      }
+      userId = String(row.user_id);
+      const currentState = row.state as TaskState;
+      if (currentState !== 'RUNNING') {
+        db.exec('ROLLBACK');
+        return { status: 'invalid_state', currentState };
+      }
+      const owner = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+      if (owner !== workerId) {
+        db.exec('ROLLBACK');
+        return { status: 'lease_ownership_mismatch', currentOwner: owner };
+      }
+
+      const nowIso = new Date().toISOString();
+      const retryCount = Number(row.retry_count ?? 0);
+      const maxRetries = Number(row.max_retries ?? 3);
+      const shouldRetry =
+        Boolean(options?.retryable) && (nextState === 'FAILED' || nextState === 'BLOCKED') && retryCount < maxRetries;
+      const evidence = redactSensitiveData({ workerId, ...(options?.verificationEvidence ?? {}) });
+
+      if (shouldRetry) {
+        db.prepare(
+          `UPDATE tasks
+           SET state = 'QUEUED',
+               retry_count = ?,
+               error_info = COALESCE(?, error_info),
+               leased_by_worker_id = NULL,
+               lease_expires_at = NULL,
+               updated_at = ?
+           WHERE id = ?`
+        ).run(retryCount + 1, options?.errorInfo ?? null, nowIso, taskId);
+        db.prepare(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
+           VALUES (?, ?, 'RETRY_SCHEDULED', ?, ?)`
+        ).run(
+          crypto.randomUUID(),
+          taskId,
+          JSON.stringify({ ...(evidence as Record<string, unknown>), nextRetryCount: retryCount + 1, maxRetries }),
+          nowIso
+        );
+      } else {
+        assertValidTaskTransition(currentState, nextState);
+        const clearLease = nextState !== 'RUNNING';
+        db.prepare(
+          `UPDATE tasks
+           SET state = ?,
+               error_info = COALESCE(?, error_info),
+               result_evidence_json = ?,
+               leased_by_worker_id = CASE WHEN ? = 1 THEN NULL ELSE leased_by_worker_id END,
+               lease_expires_at = CASE WHEN ? = 1 THEN NULL ELSE lease_expires_at END,
+               updated_at = ?
+           WHERE id = ?`
+        ).run(
+          nextState,
+          options?.errorInfo ?? null,
+          JSON.stringify(evidence),
+          clearLease ? 1 : 0,
+          clearLease ? 1 : 0,
+          nowIso,
+          taskId
+        );
+        db.prepare(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(crypto.randomUUID(), taskId, `WORKER_${nextState}`, JSON.stringify(evidence), nowIso);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const task = await this.getTaskById(userId!, taskId);
+    return { status: 'updated', task: task! };
+  }
+
+  async reclaimExpiredLeases(nowIso = new Date().toISOString()): Promise<TaskRecord[]> {
+    const db = this.getDb();
+    const recoveredPairs: Array<{ id: string; userId: string }> = [];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const expired = db
+        .prepare(`SELECT * FROM tasks WHERE state = 'RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`)
+        .all(nowIso) as Record<string, unknown>[];
+      for (const row of expired) {
+        const taskId = String(row.id);
+        const userId = String(row.user_id);
+        const retryCount = Number(row.retry_count ?? 0);
+        const maxRetries = Number(row.max_retries ?? 3);
+        const previousWorker = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+        if (retryCount < maxRetries) {
+          db.prepare(
+            `UPDATE tasks
+             SET state = 'QUEUED',
+                 retry_count = ?,
+                 error_info = 'Worker lease expired before completion; requeued for retry',
+                 leased_by_worker_id = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = ?
+             WHERE id = ?`
+          ).run(retryCount + 1, nowIso, taskId);
+          db.prepare(
+            `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
+             VALUES (?, ?, 'LEASE_EXPIRED_REQUEUED', ?, ?)`
+          ).run(
+            crypto.randomUUID(),
+            taskId,
+            JSON.stringify({ previousWorker, retryCount: retryCount + 1, maxRetries }),
+            nowIso
+          );
+        } else {
+          db.prepare(
+            `UPDATE tasks
+             SET state = 'FAILED',
+                 error_info = 'Worker lease expired and max retries exhausted',
+                 leased_by_worker_id = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = ?
+             WHERE id = ?`
+          ).run(nowIso, taskId);
+          db.prepare(
+            `INSERT INTO job_events (id, task_id, event, verification_evidence_json, timestamp)
+             VALUES (?, ?, 'LEASE_EXPIRED_MAX_RETRIES', ?, ?)`
+          ).run(crypto.randomUUID(), taskId, JSON.stringify({ previousWorker, retryCount, maxRetries }), nowIso);
+        }
+        recoveredPairs.push({ id: taskId, userId });
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const results: TaskRecord[] = [];
+    for (const pair of recoveredPairs) {
+      const task = await this.getTaskById(pair.userId, pair.id);
+      if (task) results.push(task);
+    }
+    return results;
   }
 
   async upsertWorkerHeartbeat(input: WorkerHeartbeatInput): Promise<WorkerHeartbeatRecord> {
@@ -599,6 +904,107 @@ export class SqliteDevRepository implements StorageRepository {
       .prepare(`SELECT * FROM worker_heartbeats ORDER BY last_seen_at DESC`)
       .all() as Record<string, unknown>[];
     return rows.map(mapWorkerRow);
+  }
+
+  async recordWorkerDispatchRun(input: {
+    triggerSource: string;
+    taskId: string | null;
+    status: string;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    this.getDb()
+      .prepare(
+        `INSERT INTO worker_dispatch_runs (id, dispatched_at, trigger_source, task_id, status, details_json)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        new Date().toISOString(),
+        input.triggerSource,
+        input.taskId,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.details ?? {}))
+      );
+  }
+
+  async countWorkerDispatchRunsSince(sinceIso: string): Promise<number> {
+    const row = this.getDb()
+      .prepare(`SELECT COUNT(*) AS count FROM worker_dispatch_runs WHERE dispatched_at >= ?`)
+      .get(sinceIso) as { count: number };
+    return Number(row?.count ?? 0);
+  }
+
+  async recordStorageObject(input: {
+    taskId?: string | null;
+    projectId?: string | null;
+    category: StorageAssetCategory;
+    provider: string;
+    objectKey: string;
+    sizeBytes: number;
+    mimeType: string;
+    checksumSha256: string;
+    expiresAt: string | null;
+  }): Promise<StorageObjectRecord> {
+    const db = this.getDb();
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO storage_objects
+       (id, task_id, project_id, category, provider, object_key, size_bytes, mime_type, checksum_sha256, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(object_key) DO UPDATE SET
+         size_bytes = excluded.size_bytes,
+         checksum_sha256 = excluded.checksum_sha256,
+         expires_at = excluded.expires_at,
+         deleted_at = NULL`
+    ).run(
+      id,
+      input.taskId ?? null,
+      input.projectId ?? null,
+      input.category,
+      input.provider,
+      input.objectKey,
+      input.sizeBytes,
+      input.mimeType,
+      input.checksumSha256,
+      input.expiresAt,
+      now
+    );
+    const row = db
+      .prepare(`SELECT * FROM storage_objects WHERE object_key = ?`)
+      .get(input.objectKey) as Record<string, unknown>;
+    return mapStorageObjectRow(row);
+  }
+
+  async getStorageObjectByKey(objectKey: string): Promise<StorageObjectRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM storage_objects WHERE object_key = ?`)
+      .get(objectKey) as Record<string, unknown> | undefined;
+    return row ? mapStorageObjectRow(row) : null;
+  }
+
+  async listExpiredStorageObjects(nowIso: string): Promise<StorageObjectRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM storage_objects WHERE deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .all(nowIso) as Record<string, unknown>[];
+    return rows.map(mapStorageObjectRow);
+  }
+
+  async markStorageObjectDeleted(id: string, deletedAtIso: string): Promise<void> {
+    this.getDb().prepare(`UPDATE storage_objects SET deleted_at = ? WHERE id = ?`).run(deletedAtIso, id);
+  }
+
+  async getActiveStorageUsageBytes(provider?: string): Promise<number> {
+    const row = (
+      provider
+        ? this.getDb()
+            .prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total FROM storage_objects WHERE deleted_at IS NULL AND provider = ?`)
+            .get(provider)
+        : this.getDb()
+            .prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total FROM storage_objects WHERE deleted_at IS NULL`)
+            .get()
+    ) as { total: number };
+    return Number(row?.total ?? 0);
   }
 
   async recordSecurityEvent(input: {

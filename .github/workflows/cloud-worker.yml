@@ -1,5 +1,8 @@
-name: AutoTube Cloud Worker
+name: AutoTube Cloud Batch Worker
 
+# Ephemeral bounded batch runner (NOT a permanently running server).
+# Private repository runs consume from GitHub Free's 2,000 Linux mins/mo pool
+# and automatically block at quota exhaustion when no payment method is attached.
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  run-worker:
+  run-batch-worker:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -42,10 +45,10 @@ jobs:
           pnpm --filter @autotube/shared build
           pnpm --filter @autotube/worker build
 
-      - name: Execute cloud worker cycle
+      - name: Execute bounded cloud worker batch cycle
         env:
           AUTOTUBE_API_URL: ${{ secrets.AUTOTUBE_API_URL }}
           WORKER_SHARED_SECRET: ${{ secrets.WORKER_SHARED_SECRET }}
-          WORKER_ID: github-actions-${{ github.run_id }}
+          WORKER_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}
           WORKER_ENVIRONMENT: github-actions-ubuntu-latest
         run: pnpm --filter @autotube/worker start -- --once

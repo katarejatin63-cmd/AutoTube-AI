@@ -168,7 +168,7 @@ export const apiClient = {
   createTask: (payload: {
     channelId?: string | null;
     objective: string;
-    triggerSource: 'manual' | 'scheduler' | 'system_probe';
+    triggerSource: 'manual' | 'scheduler' | 'system_probe' | 'synthetic_ffmpeg_test';
     idempotencyKey: string;
     resourceReqs?: { requiresFfmpeg: boolean; maxDurationSec: number };
   }) => request<{ task: TaskRecord; deduplicated: boolean }>('POST', '/api/v1/tasks', payload),

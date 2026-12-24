@@ -40,16 +40,19 @@ export function AutomationView({ channels, tasks, onRefresh }: AutomationViewPro
     }
   }
 
-  async function handleQueueProbeTask() {
+  async function handleQueueProbeTask(triggerSource: 'system_probe' | 'synthetic_ffmpeg_test') {
     setBusy(true);
     setError(null);
     try {
       await apiClient.createTask({
         channelId: selectedChannelId || null,
-        objective: 'Verify cloud worker heartbeat and FFmpeg availability',
-        triggerSource: 'system_probe',
-        idempotencyKey: `probe-${Date.now()}`,
-        resourceReqs: { requiresFfmpeg: true, maxDurationSec: 30 }
+        objective:
+          triggerSource === 'synthetic_ffmpeg_test'
+            ? 'Render synthetic multi-scene MP4 and validate with FFprobe'
+            : 'Verify cloud worker heartbeat and FFmpeg availability',
+        triggerSource,
+        idempotencyKey: `${triggerSource}-${Date.now()}`,
+        resourceReqs: { requiresFfmpeg: true, maxDurationSec: 60 }
       });
       await onRefresh();
     } catch (err) {
@@ -99,8 +102,21 @@ export function AutomationView({ channels, tasks, onRefresh }: AutomationViewPro
                 ))}
               </select>
             )}
-            <button type="button" className="btn primary" disabled={busy} onClick={() => void handleQueueProbeTask()}>
-              <Plus size={14} /> Queue Worker Probe Task
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void handleQueueProbeTask('system_probe')}
+            >
+              <Plus size={14} /> Queue Worker Probe
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy}
+              onClick={() => void handleQueueProbeTask('synthetic_ffmpeg_test')}
+            >
+              <Plus size={14} /> Queue FFmpeg Validation
             </button>
           </div>
         </div>

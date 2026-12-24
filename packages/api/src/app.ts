@@ -7,6 +7,7 @@ import type { StorageRepository } from './db/types.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { asyncRoute } from './routes/helpers.js';
+import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { createWorkersRouter } from './routes/workers.js';
@@ -37,6 +38,9 @@ export interface CreateAppOptions {
 export function createApp({ config, repo, logger = new StructuredLogger() }: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
+  if (config.trustProxy !== false) {
+    app.set('trust proxy', config.trustProxy);
+  }
 
   app.use(attachCorrelationAndLogging(logger));
   app.use(
@@ -65,7 +69,13 @@ export function createApp({ config, repo, logger = new StructuredLogger() }: Cre
       },
       credentials: false,
       methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Correlation-Id', 'X-Worker-Token']
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Correlation-Id',
+        'X-Worker-Token',
+        'X-Scheduler-Token'
+      ]
     })
   );
 
@@ -93,6 +103,7 @@ export function createApp({ config, repo, logger = new StructuredLogger() }: Cre
   app.use('/api/v1/channels', createChannelsRouter(repo, logger));
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));
+  app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger));
   app.use('/api/v1/shield', createShieldRouter(repo, logger));
 
   app.get(

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { probeMediaBinaries, runWorkerCycle } from './index.js';
+import { runSyntheticRenderTest } from './syntheticRender.js';
 
 describe('@autotube/worker', () => {
   const servers: http.Server[] = [];
@@ -14,12 +15,35 @@ describe('@autotube/worker', () => {
 
   it('probes local FFmpeg binaries without throwing', async () => {
     const result = await probeMediaBinaries();
-    expect(typeof result.ffmpegAvailable).toBe('boolean');
-    expect(typeof result.ffprobeAvailable).toBe('boolean');
+    expect(result.ffmpegAvailable).toBe(true);
+    expect(result.ffprobeAvailable).toBe(true);
+    expect(result.ffmpegVersion).toContain('ffmpeg');
   });
 
-  it('executes heartbeat, leases a system_probe task, and completes with verification evidence', async () => {
+  it('renders a real multi-scene subtitled MP4 and validates streams/duration/resolution with FFprobe', async () => {
+    const renderResult = await runSyntheticRenderTest({ keepOutput: false });
+
+    expect(renderResult.error).toBeNull();
+    expect(renderResult.verificationLevels.ffmpegBinaryDetected).toBe(true);
+    expect(renderResult.verificationLevels.ffmpegCommandExecuted).toBe(true);
+    expect(renderResult.verificationLevels.actualVideoRendered).toBe(true);
+    // Running locally on Windows is explicitly NOT cloud rendering
+    expect(renderResult.verificationLevels.cloudRenderingExecuted).toBe(false);
+
+    expect(renderResult.probeSummary).not.toBeNull();
+    expect(renderResult.probeSummary?.fileExists).toBe(true);
+    expect(renderResult.probeSummary?.sizeBytes).toBeGreaterThan(1000);
+    expect(renderResult.probeSummary?.width).toBe(1280);
+    expect(renderResult.probeSummary?.height).toBe(720);
+    expect(renderResult.probeSummary?.videoCodec).toBe('h264');
+    expect(renderResult.probeSummary?.audioCodec).toBe('aac');
+    expect(renderResult.probeSummary?.durationSec).toBeGreaterThanOrEqual(3.5);
+    expect(renderResult.probeSummary?.durationSec).toBeLessThanOrEqual(4.5);
+  }, 30_000);
+
+  it('executes heartbeat, leases a synthetic_ffmpeg_test task, renews lease, and completes with FFprobe evidence', async () => {
     let completedBody: Record<string, unknown> | null = null;
+    let heartbeatRenewed = false;
     const srv = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk) => chunks.push(chunk));
@@ -46,14 +70,14 @@ describe('@autotube/worker', () => {
           res.end(
             JSON.stringify({
               task: {
-                id: 'task-1',
+                id: 'task-synth-1',
                 channelId: null,
-                objective: 'Probe worker',
-                triggerSource: 'system_probe',
+                objective: 'Synthetic FFmpeg verification',
+                triggerSource: 'synthetic_ffmpeg_test',
                 state: 'RUNNING',
-                idempotencyKey: 'probe-1',
+                idempotencyKey: 'synth-1',
                 skillRefs: [],
-                resourceReqs: { requiresFfmpeg: false, maxDurationSec: 30 },
+                resourceReqs: { requiresFfmpeg: true, maxDurationSec: 60 },
                 permissionState: 'authorized_owner',
                 retryCount: 0,
                 maxRetries: 3,
@@ -67,9 +91,14 @@ describe('@autotube/worker', () => {
           );
           return;
         }
-        if (req.url === '/api/v1/workers/tasks/task-1/complete') {
+        if (req.url === '/api/v1/workers/tasks/task-synth-1/heartbeat') {
+          heartbeatRenewed = true;
+          res.end(JSON.stringify({ task: { id: 'task-synth-1', state: 'RUNNING' } }));
+          return;
+        }
+        if (req.url === '/api/v1/workers/tasks/task-synth-1/complete') {
           completedBody = body;
-          res.end(JSON.stringify({ task: { id: 'task-1', state: body.status } }));
+          res.end(JSON.stringify({ task: { id: 'task-synth-1', state: body.status } }));
           return;
         }
         res.statusCode = 404;
@@ -89,8 +118,11 @@ describe('@autotube/worker', () => {
       environment: 'test-env'
     });
 
-    expect(result.processedTaskId).toBe('task-1');
+    expect(heartbeatRenewed).toBe(true);
+    expect(result.processedTaskId).toBe('task-synth-1');
     expect(result.finalState).toBe('ANALYZED');
     expect(completedBody).not.toBeNull();
-  });
+    const evidence = (completedBody as unknown as { verificationEvidence: Record<string, unknown> }).verificationEvidence;
+    expect((evidence.verificationLevels as Record<string, boolean>).actualVideoRendered).toBe(true);
+  }, 30_000);
 });

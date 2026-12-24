@@ -1,17 +1,18 @@
 # SECURITY.md — Permission Model & Security Implementation
 
 ## Core Principles
-1. **Least Privilege:** Every action requires explicit authenticated owner scope or explicitly authorized worker token scope.
-2. **Secret Isolation:**
-   - Passwords hashed with Node `crypto.scryptSync` + per-user 16-byte salt + `crypto.timingSafeEqual`.
-   - Session tokens are random 256-bit secrets; only SHA-256 hashes are persisted in `sessions`.
-   - OAuth refresh tokens (Phase 2+) encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) before DB write.
-   - Structured logger automatically redacts `authorization`, `cookie`, `password`, `token`, `secret`, `refresh_token`, `api_key`.
-3. **Untrusted Content Boundary:**
-   - External websites, GitHub `SKILL.md` repos, research documents, and LLM outputs are untrusted data.
-   - Skills run in `declarative_only` mode in V1 until verified sandbox isolation is available; no arbitrary third-party JS/Python execution inside the API process.
-4. **Input Validation & Size Limits:**
-   - Strict `zod` schemas on every API endpoint.
-   - `100kb` JSON body cap on API endpoints; strict CORS allowlist; `helmet` security headers.
-5. **Electron Hardening:**
-   - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true` on renderer `BrowserWindow`, preload exposes only minimal typed IPC bridge (no raw Node/FS/env access in renderer).
+1. **Least Privilege & Separated Credentials:**
+   - **Owner Session Tokens:** Random 256-bit secrets (`crypto.randomBytes(32)`), persisted only as SHA-256 hashes in `sessions` with expiration (`expires_at`) and revocation (`revoked_at`).
+   - **Worker Auth (`X-Worker-Token`):** Scoped solely to `/api/v1/workers/*`, verified via `crypto.timingSafeEqual`. Workers cannot modify channels, read OAuth tokens, or mutate tasks they do not lease (`LEASE_OWNERSHIP_MISMATCH`).
+   - **Scheduler Auth (`X-Scheduler-Token`):** Dedicated secret (`SCHEDULER_SHARED_SECRET`, `>= 32` chars in production) isolated from owner and worker routes.
+2. **Atomic One-Time Owner Bootstrap:**
+   - `bootstrapOwnerIfEmpty` uses `pg_advisory_xact_lock` (PostgreSQL) or `BEGIN IMMEDIATE` write locking (SQLite) so simultaneous bootstrap requests cannot create multiple owners or bypass initialization checks.
+3. **Production Database & Secret Safety:**
+   - Production startup aborts if `STORAGE_DRIVER !== 'postgres'`, `DATABASE_URL` is invalid, `TOKEN_ENCRYPTION_KEY` is not 64 hex chars, `WORKER_SHARED_SECRET < 32` chars, `SCHEDULER_SHARED_SECRET < 32` chars, or `ALLOWED_ORIGINS` contains `*`.
+   - OAuth refresh tokens (Phase 2+) are encrypted server-side via AES-256-GCM (`encryptSecret`/`decryptSecret`).
+   - Structured logs (`StructuredLogger`) recursively redact passwords, tokens, bearer strings, API keys, and DB credentials (`redactSensitiveData`).
+   - Verified zero server secret identifiers embedded in `apps/desktop/dist` production bundle.
+4. **Electron Hardening:**
+   - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, blocked external `will-navigate`/`setWindowOpenHandler`, Windows DPAPI `safeStorage` token persistence, and explicit path-traversal checks on storage adapters.
+5. **Untrusted Content Boundary:**
+   - External websites, GitHub `SKILL.md` repos, research documents, and LLM outputs are untrusted data; skills run `declarative_only` until verified sandbox isolation exists.

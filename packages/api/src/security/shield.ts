@@ -153,6 +153,24 @@ export function requireWorkerAuth(config: AppConfig, repo: StorageRepository, lo
   };
 }
 
+export function requireSchedulerAuth(config: AppConfig, repo: StorageRepository, logger: StructuredLogger) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    const schedulerToken = req.header('x-scheduler-token');
+    if (!schedulerToken || !constantTimeEquals(schedulerToken, config.schedulerSharedSecret)) {
+      await safeRecordSecurityEvent(repo, logger, {
+        eventType: 'UNAUTHORIZED_SCHEDULER_ACCESS',
+        severity: 'high',
+        source: 'autotube_shield_scheduler_auth',
+        ipAddress: getClientIp(req),
+        details: { path: req.path, correlationId: req.correlationId }
+      });
+      res.status(403).json({ error: 'FORBIDDEN', message: 'Invalid scheduler authentication token' });
+      return;
+    }
+    next();
+  };
+}
+
 export async function safeRecordSecurityEvent(
   repo: StorageRepository,
   logger: StructuredLogger,

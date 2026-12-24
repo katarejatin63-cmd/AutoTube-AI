@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import type { TaskRecord, WorkerHeartbeatRecord } from '@autotube/shared';
+import { runSyntheticRenderTest } from './syntheticRender.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +36,7 @@ export interface WorkerCycleConfig {
   workerSecret: string;
   workerId?: string;
   environment?: string;
+  leaseSeconds?: number;
 }
 
 async function workerFetch<T>(
@@ -67,12 +69,14 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
   const environment =
     config.environment ??
     (process.env.GITHUB_ACTIONS === 'true' ? 'github-actions-ubuntu' : `${process.platform}-${process.arch}`);
+  const leaseSeconds = config.leaseSeconds ?? 300;
 
   const media = await probeMediaBinaries();
   const capabilities = [
     ...(media.ffmpegAvailable ? ['ffmpeg'] : []),
     ...(media.ffprobeAvailable ? ['ffprobe'] : []),
-    'task_probe'
+    'task_probe',
+    ...(media.ffmpegAvailable && media.ffprobeAvailable ? ['synthetic_ffmpeg_test'] : [])
   ];
 
   const { worker: heartbeat } = await workerFetch<{ worker: WorkerHeartbeatRecord }>(
@@ -87,7 +91,8 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
   );
 
   const { task } = await workerFetch<{ task: TaskRecord | null }>(config, '/api/v1/workers/lease', {
-    workerId
+    workerId,
+    leaseSeconds
   });
 
   if (!task) {
@@ -101,6 +106,7 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
       {
         workerId,
         status: 'BLOCKED',
+        retryable: false,
         errorInfo: 'FFmpeg binary not available on worker host',
         verificationEvidence: { media }
       }
@@ -118,9 +124,50 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
         verificationEvidence: {
           probeVerifiedAt: new Date().toISOString(),
           environment,
-          ffmpegAvailable: media.ffmpegAvailable,
+          ffmpegBinaryDetected: media.ffmpegAvailable,
           ffmpegVersion: media.ffmpegVersion,
           ffprobeAvailable: media.ffprobeAvailable
+        }
+      }
+    );
+    return { heartbeat, processedTaskId: task.id, finalState: done.state };
+  }
+
+  if (task.triggerSource === 'synthetic_ffmpeg_test') {
+    await workerFetch<{ task: TaskRecord }>(config, `/api/v1/workers/tasks/${task.id}/heartbeat`, {
+      workerId,
+      leaseSeconds,
+      progressNote: 'Starting synthetic multi-scene FFmpeg render'
+    });
+
+    const renderResult = await runSyntheticRenderTest({ keepOutput: false });
+    if (!renderResult.verificationLevels.actualVideoRendered) {
+      const { task: failed } = await workerFetch<{ task: TaskRecord }>(
+        config,
+        `/api/v1/workers/tasks/${task.id}/complete`,
+        {
+          workerId,
+          status: 'FAILED',
+          retryable: true,
+          errorInfo: renderResult.error ?? 'Synthetic FFmpeg validation failed',
+          verificationEvidence: {
+            verificationLevels: renderResult.verificationLevels
+          }
+        }
+      );
+      return { heartbeat, processedTaskId: task.id, finalState: failed.state };
+    }
+
+    const { task: done } = await workerFetch<{ task: TaskRecord }>(
+      config,
+      `/api/v1/workers/tasks/${task.id}/complete`,
+      {
+        workerId,
+        status: 'ANALYZED',
+        verificationEvidence: {
+          verificationLevels: renderResult.verificationLevels,
+          probeSummary: renderResult.probeSummary,
+          environment
         }
       }
     );
@@ -134,6 +181,7 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
     {
       workerId,
       status: 'BLOCKED',
+      retryable: false,
       errorInfo: 'Production pipeline workers activate in Phases 3-6',
       verificationEvidence: { triggerSource: task.triggerSource }
     }

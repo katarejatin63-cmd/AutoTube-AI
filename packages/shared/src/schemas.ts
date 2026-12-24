@@ -60,7 +60,7 @@ export const ChannelConfigUpdateSchema = ChannelConfigInputSchema.partial();
 export const CreateTaskSchema = z.object({
   channelId: z.string().uuid().nullable().optional(),
   objective: z.string().trim().min(3).max(500),
-  triggerSource: z.enum(['manual', 'scheduler', 'system_probe']).default('manual'),
+  triggerSource: z.enum(['manual', 'scheduler', 'system_probe', 'synthetic_ffmpeg_test']).default('manual'),
   idempotencyKey: z.string().trim().min(4).max(128),
   skillRefs: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
   resourceReqs: z
@@ -69,6 +69,25 @@ export const CreateTaskSchema = z.object({
       maxDurationSec: z.number().int().min(10).max(3600).default(120)
     })
     .default({ requiresFfmpeg: false, maxDurationSec: 120 })
+});
+
+export const StorageCategorySchema = z.enum([
+  'temp_asset',
+  'rendered_video',
+  'video_preview',
+  'thumbnail'
+]);
+export type StorageAssetCategory = z.infer<typeof StorageCategorySchema>;
+
+export const WorkerLeaseRequestSchema = z.object({
+  workerId: z.string().trim().min(3).max(120),
+  leaseSeconds: z.number().int().min(30).max(3600).default(300)
+});
+
+export const WorkerTaskHeartbeatSchema = z.object({
+  workerId: z.string().trim().min(3).max(120),
+  leaseSeconds: z.number().int().min(30).max(3600).default(300),
+  progressNote: z.string().trim().max(300).optional()
 });
 
 export const PauseAutomationSchema = z.object({
@@ -85,6 +104,7 @@ export const WorkerHeartbeatSchema = z.object({
 export const WorkerTaskCompletionSchema = z.object({
   workerId: z.string().trim().min(3).max(120),
   status: z.enum(['RUNNING', 'ANALYZED', 'FAILED', 'BLOCKED']),
+  retryable: z.boolean().default(false),
   verificationEvidence: z.record(z.unknown()).default({}),
   errorInfo: z.string().max(1000).nullable().optional()
 });
@@ -152,6 +172,10 @@ export interface TaskRecord {
     maxDurationSec: number;
   };
   permissionState: string;
+  leasedByWorkerId?: string | null;
+  leaseExpiresAt?: string | null;
+  heartbeatAt?: string | null;
+  timeoutSec?: number;
   retryCount: number;
   maxRetries: number;
   verificationMethod: string;

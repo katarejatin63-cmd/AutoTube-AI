@@ -13,6 +13,7 @@ import {
   type CreateTaskInput,
   type DashboardOverviewResponse,
   type SecurityEventRecord,
+  type StorageAssetCategory,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
@@ -24,6 +25,7 @@ import {
   buildChannelConfigPayload,
   mapChannelRow,
   mapSecurityEventRow,
+  mapStorageObjectRow,
   mapTaskEventRow,
   mapTaskRow,
   mapUserSummary,
@@ -31,8 +33,11 @@ import {
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
 import type {
+  BootstrapResult,
   CreateTaskResult,
+  LeaseMutationResult,
   StorageHealth,
+  StorageObjectRecord,
   StorageRepository,
   StoredSessionRecord,
   StoredUserRecord
@@ -110,19 +115,46 @@ export class PostgresRepository implements StorageRepository {
     return Number(res.rows[0]?.count ?? 0);
   }
 
-  async createOwnerUser(input: {
-    id: string;
+  async bootstrapOwnerIfEmpty(input: {
+    userId: string;
     email: string;
     displayName: string | null;
     passwordHash: string;
-  }): Promise<UserSummary> {
-    const res = await this.pool.query(
-      `INSERT INTO users (id, email, display_name, password_hash, auth_provider)
-       VALUES ($1, $2, $3, $4, 'local_owner')
-       RETURNING id, email, display_name, auth_provider, created_at`,
-      [input.id, input.email.toLowerCase(), input.displayName, input.passwordHash]
-    );
-    return mapUserSummary(res.rows[0]!);
+    sessionId: string;
+    tokenHash: string;
+    userAgent: string | null;
+    ipAddress: string | null;
+    expiresAt: string;
+  }): Promise<BootstrapResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(72819401)');
+      const countRes = await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
+      if (Number(countRes.rows[0]?.count ?? 0) > 0) {
+        await client.query('ROLLBACK');
+        return { status: 'already_exists' };
+      }
+
+      const userRes = await client.query(
+        `INSERT INTO users (id, email, display_name, password_hash, auth_provider)
+         VALUES ($1, $2, $3, $4, 'local_owner')
+         RETURNING id, email, display_name, auth_provider, created_at`,
+        [input.userId, input.email.toLowerCase(), input.displayName, input.passwordHash]
+      );
+      await client.query(
+        `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [input.sessionId, input.userId, input.tokenHash, input.userAgent, input.ipAddress, input.expiresAt]
+      );
+      await client.query('COMMIT');
+      return { status: 'created', user: mapUserSummary(userRes.rows[0]!) };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
@@ -356,6 +388,11 @@ export class PostgresRepository implements StorageRepository {
     return mapTaskRow(row, events);
   }
 
+  async countQueuedTasks(): Promise<number> {
+    const res = await this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE state = 'QUEUED'`);
+    return Number(res.rows[0]?.count ?? 0);
+  }
+
   async createTask(userId: string, input: CreateTaskInput): Promise<CreateTaskResult> {
     const existing = await this.pool.query(`SELECT * FROM tasks WHERE idempotency_key = $1`, [input.idempotencyKey]);
     if (existing.rows[0]) {
@@ -427,19 +464,23 @@ export class PostgresRepository implements StorageRepository {
       }
       userId = String(row.user_id);
       assertValidTaskTransition(row.state as TaskState, nextState);
+      const clearLease = nextState === 'CANCELLED' || nextState === 'ANALYZED' || nextState === 'FAILED' || nextState === 'BLOCKED';
       await client.query(
         `UPDATE tasks
          SET state = $1,
              error_info = COALESCE($2, error_info),
              cancelled_at = COALESCE($3, cancelled_at),
              result_evidence_json = COALESCE($4::jsonb, result_evidence_json),
+             leased_by_worker_id = CASE WHEN $5::boolean THEN NULL ELSE leased_by_worker_id END,
+             lease_expires_at = CASE WHEN $5::boolean THEN NULL ELSE lease_expires_at END,
              updated_at = NOW()
-         WHERE id = $5`,
+         WHERE id = $6`,
         [
           nextState,
           options?.errorInfo ?? null,
           options?.cancelledAt ?? null,
           options?.resultEvidence ? JSON.stringify(redactSensitiveData(options.resultEvidence)) : null,
+          clearLease,
           taskId
         ]
       );
@@ -463,7 +504,7 @@ export class PostgresRepository implements StorageRepository {
     return userId ? this.getTaskById(userId, taskId) : null;
   }
 
-  async claimNextQueuedTask(workerId: string): Promise<TaskRecord | null> {
+  async claimNextQueuedTask(workerId: string, leaseSeconds = 300): Promise<TaskRecord | null> {
     const client = await this.pool.connect();
     let claimedId: string | null = null;
     let userId: string | null = null;
@@ -479,11 +520,22 @@ export class PostgresRepository implements StorageRepository {
       }
       claimedId = String(row.id);
       userId = String(row.user_id);
-      await client.query(`UPDATE tasks SET state = 'RUNNING', updated_at = NOW() WHERE id = $1`, [claimedId]);
+      const now = new Date();
+      const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+      await client.query(
+        `UPDATE tasks
+         SET state = 'RUNNING',
+             leased_by_worker_id = $1,
+             lease_expires_at = $2,
+             heartbeat_at = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [workerId, leaseExpiresAt, now.toISOString(), claimedId]
+      );
       await client.query(
         `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
          VALUES ($1, $2, 'LEASE_CLAIMED', $3::jsonb)`,
-        [crypto.randomUUID(), claimedId, JSON.stringify({ workerId })]
+        [crypto.randomUUID(), claimedId, JSON.stringify({ workerId, leaseExpiresAt })]
       );
       await client.query('COMMIT');
     } catch (err) {
@@ -493,6 +545,212 @@ export class PostgresRepository implements StorageRepository {
       client.release();
     }
     return claimedId && userId ? this.getTaskById(userId, claimedId) : null;
+  }
+
+  async renewTaskLease(
+    taskId: string,
+    workerId: string,
+    leaseSeconds: number,
+    progressNote?: string
+  ): Promise<LeaseMutationResult> {
+    const client = await this.pool.connect();
+    let userId: string | null = null;
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(`SELECT * FROM tasks WHERE id = $1 FOR UPDATE`, [taskId]);
+      const row = res.rows[0];
+      if (!row) {
+        await client.query('ROLLBACK');
+        return { status: 'not_found' };
+      }
+      userId = String(row.user_id);
+      const currentState = row.state as TaskState;
+      if (currentState !== 'RUNNING') {
+        await client.query('ROLLBACK');
+        return { status: 'invalid_state', currentState };
+      }
+      const owner = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+      if (owner !== workerId) {
+        await client.query('ROLLBACK');
+        return { status: 'lease_ownership_mismatch', currentOwner: owner };
+      }
+      const now = new Date();
+      const nextExpiry = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+      await client.query(
+        `UPDATE tasks SET lease_expires_at = $1, heartbeat_at = $2, updated_at = NOW() WHERE id = $3`,
+        [nextExpiry, now.toISOString(), taskId]
+      );
+      if (progressNote) {
+        await client.query(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
+           VALUES ($1, $2, 'WORKER_HEARTBEAT', $3::jsonb)`,
+          [crypto.randomUUID(), taskId, JSON.stringify({ workerId, progressNote, leaseExpiresAt: nextExpiry })]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    const task = await this.getTaskById(userId!, taskId);
+    return { status: 'updated', task: task! };
+  }
+
+  async completeLeasedTask(
+    taskId: string,
+    workerId: string,
+    nextState: 'RUNNING' | 'ANALYZED' | 'FAILED' | 'BLOCKED',
+    options?: {
+      retryable?: boolean;
+      verificationEvidence?: Record<string, unknown>;
+      errorInfo?: string | null;
+    }
+  ): Promise<LeaseMutationResult> {
+    const client = await this.pool.connect();
+    let userId: string | null = null;
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(`SELECT * FROM tasks WHERE id = $1 FOR UPDATE`, [taskId]);
+      const row = res.rows[0];
+      if (!row) {
+        await client.query('ROLLBACK');
+        return { status: 'not_found' };
+      }
+      userId = String(row.user_id);
+      const currentState = row.state as TaskState;
+      if (currentState !== 'RUNNING') {
+        await client.query('ROLLBACK');
+        return { status: 'invalid_state', currentState };
+      }
+      const owner = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+      if (owner !== workerId) {
+        await client.query('ROLLBACK');
+        return { status: 'lease_ownership_mismatch', currentOwner: owner };
+      }
+
+      const retryCount = Number(row.retry_count ?? 0);
+      const maxRetries = Number(row.max_retries ?? 3);
+      const shouldRetry = Boolean(options?.retryable) && (nextState === 'FAILED' || nextState === 'BLOCKED') && retryCount < maxRetries;
+      const evidence = redactSensitiveData({ workerId, ...(options?.verificationEvidence ?? {}) });
+
+      if (shouldRetry) {
+        await client.query(
+          `UPDATE tasks
+           SET state = 'QUEUED',
+               retry_count = $1,
+               error_info = COALESCE($2, error_info),
+               leased_by_worker_id = NULL,
+               lease_expires_at = NULL,
+               updated_at = NOW()
+           WHERE id = $3`,
+          [retryCount + 1, options?.errorInfo ?? null, taskId]
+        );
+        await client.query(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
+           VALUES ($1, $2, 'RETRY_SCHEDULED', $3::jsonb)`,
+          [
+            crypto.randomUUID(),
+            taskId,
+            JSON.stringify({ ...(evidence as Record<string, unknown>), nextRetryCount: retryCount + 1, maxRetries })
+          ]
+        );
+      } else {
+        assertValidTaskTransition(currentState, nextState);
+        const clearLease = nextState !== 'RUNNING';
+        await client.query(
+          `UPDATE tasks
+           SET state = $1,
+               error_info = COALESCE($2, error_info),
+               result_evidence_json = $3::jsonb,
+               leased_by_worker_id = CASE WHEN $4::boolean THEN NULL ELSE leased_by_worker_id END,
+               lease_expires_at = CASE WHEN $4::boolean THEN NULL ELSE lease_expires_at END,
+               updated_at = NOW()
+           WHERE id = $5`,
+          [nextState, options?.errorInfo ?? null, JSON.stringify(evidence), clearLease, taskId]
+        );
+        await client.query(
+          `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
+           VALUES ($1, $2, $3, $4::jsonb)`,
+          [crypto.randomUUID(), taskId, `WORKER_${nextState}`, JSON.stringify(evidence)]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    const task = await this.getTaskById(userId!, taskId);
+    return { status: 'updated', task: task! };
+  }
+
+  async reclaimExpiredLeases(nowIso = new Date().toISOString()): Promise<TaskRecord[]> {
+    const client = await this.pool.connect();
+    const recoveredPairs: Array<{ id: string; userId: string }> = [];
+    try {
+      await client.query('BEGIN');
+      const expired = await client.query(
+        `SELECT * FROM tasks WHERE state = 'RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at <= $1 FOR UPDATE SKIP LOCKED`,
+        [nowIso]
+      );
+      for (const row of expired.rows) {
+        const taskId = String(row.id);
+        const userId = String(row.user_id);
+        const retryCount = Number(row.retry_count ?? 0);
+        const maxRetries = Number(row.max_retries ?? 3);
+        const previousWorker = row.leased_by_worker_id ? String(row.leased_by_worker_id) : null;
+        if (retryCount < maxRetries) {
+          await client.query(
+            `UPDATE tasks
+             SET state = 'QUEUED',
+                 retry_count = $1,
+                 error_info = 'Worker lease expired before completion; requeued for retry',
+                 leased_by_worker_id = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = NOW()
+             WHERE id = $2`,
+            [retryCount + 1, taskId]
+          );
+          await client.query(
+            `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
+             VALUES ($1, $2, 'LEASE_EXPIRED_REQUEUED', $3::jsonb)`,
+            [crypto.randomUUID(), taskId, JSON.stringify({ previousWorker, retryCount: retryCount + 1, maxRetries })]
+          );
+        } else {
+          await client.query(
+            `UPDATE tasks
+             SET state = 'FAILED',
+                 error_info = 'Worker lease expired and max retries exhausted',
+                 leased_by_worker_id = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [taskId]
+          );
+          await client.query(
+            `INSERT INTO job_events (id, task_id, event, verification_evidence_json)
+             VALUES ($1, $2, 'LEASE_EXPIRED_MAX_RETRIES', $3::jsonb)`,
+            [crypto.randomUUID(), taskId, JSON.stringify({ previousWorker, retryCount, maxRetries })]
+          );
+        }
+        recoveredPairs.push({ id: taskId, userId });
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    const results: TaskRecord[] = [];
+    for (const pair of recoveredPairs) {
+      const task = await this.getTaskById(pair.userId, pair.id);
+      if (task) results.push(task);
+    }
+    return results;
   }
 
   async upsertWorkerHeartbeat(input: WorkerHeartbeatInput): Promise<WorkerHeartbeatRecord> {
@@ -514,6 +772,100 @@ export class PostgresRepository implements StorageRepository {
   async listWorkers(): Promise<WorkerHeartbeatRecord[]> {
     const res = await this.pool.query(`SELECT * FROM worker_heartbeats ORDER BY last_seen_at DESC`);
     return res.rows.map(mapWorkerRow);
+  }
+
+  async recordWorkerDispatchRun(input: {
+    triggerSource: string;
+    taskId: string | null;
+    status: string;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO worker_dispatch_runs (id, trigger_source, task_id, status, details_json)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        crypto.randomUUID(),
+        input.triggerSource,
+        input.taskId,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.details ?? {}))
+      ]
+    );
+  }
+
+  async countWorkerDispatchRunsSince(sinceIso: string): Promise<number> {
+    const res = await this.pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM worker_dispatch_runs WHERE dispatched_at >= $1`,
+      [sinceIso]
+    );
+    return Number(res.rows[0]?.count ?? 0);
+  }
+
+  async recordStorageObject(input: {
+    taskId?: string | null;
+    projectId?: string | null;
+    category: StorageAssetCategory;
+    provider: string;
+    objectKey: string;
+    sizeBytes: number;
+    mimeType: string;
+    checksumSha256: string;
+    expiresAt: string | null;
+  }): Promise<StorageObjectRecord> {
+    const id = crypto.randomUUID();
+    const res = await this.pool.query(
+      `INSERT INTO storage_objects
+       (id, task_id, project_id, category, provider, object_key, size_bytes, mime_type, checksum_sha256, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (object_key) DO UPDATE SET
+         size_bytes = EXCLUDED.size_bytes,
+         checksum_sha256 = EXCLUDED.checksum_sha256,
+         expires_at = EXCLUDED.expires_at,
+         deleted_at = NULL
+       RETURNING *`,
+      [
+        id,
+        input.taskId ?? null,
+        input.projectId ?? null,
+        input.category,
+        input.provider,
+        input.objectKey,
+        input.sizeBytes,
+        input.mimeType,
+        input.checksumSha256,
+        input.expiresAt
+      ]
+    );
+    return mapStorageObjectRow(res.rows[0]!);
+  }
+
+  async getStorageObjectByKey(objectKey: string): Promise<StorageObjectRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM storage_objects WHERE object_key = $1`, [objectKey]);
+    return res.rows[0] ? mapStorageObjectRow(res.rows[0]) : null;
+  }
+
+  async listExpiredStorageObjects(nowIso: string): Promise<StorageObjectRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM storage_objects WHERE deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= $1`,
+      [nowIso]
+    );
+    return res.rows.map(mapStorageObjectRow);
+  }
+
+  async markStorageObjectDeleted(id: string, deletedAtIso: string): Promise<void> {
+    await this.pool.query(`UPDATE storage_objects SET deleted_at = $1 WHERE id = $2`, [deletedAtIso, id]);
+  }
+
+  async getActiveStorageUsageBytes(provider?: string): Promise<number> {
+    const res = provider
+      ? await this.pool.query<{ total: string }>(
+          `SELECT COALESCE(SUM(size_bytes), 0)::text AS total FROM storage_objects WHERE deleted_at IS NULL AND provider = $1`,
+          [provider]
+        )
+      : await this.pool.query<{ total: string }>(
+          `SELECT COALESCE(SUM(size_bytes), 0)::text AS total FROM storage_objects WHERE deleted_at IS NULL`
+        );
+    return Number(res.rows[0]?.total ?? 0);
   }
 
   async recordSecurityEvent(input: {

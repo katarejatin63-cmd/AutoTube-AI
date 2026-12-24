@@ -8,6 +8,11 @@ import { loadConfig } from './config.js';
 import { createStorageRepository } from './db/factory.js';
 import { decryptSecret, encryptSecret } from './security/crypto.js';
 import { StructuredLogger } from './security/logger.js';
+import {
+  LocalTempArtifactStorage,
+  SUPABASE_FREE_MAX_FILE_BYTES,
+  SupabaseArtifactStorage
+} from './storage/artifactStorage.js';
 
 function makeTestConfig(overrides: Partial<NodeJS.ProcessEnv> = {}) {
   return loadConfig({
@@ -16,14 +21,15 @@ function makeTestConfig(overrides: Partial<NodeJS.ProcessEnv> = {}) {
     SQLITE_PATH: ':memory:',
     ALLOWED_ORIGINS: 'http://localhost:5173',
     WORKER_SHARED_SECRET: 'test-worker-secret-32-chars-minimum',
+    SCHEDULER_SHARED_SECRET: 'test-scheduler-secret-32-chars-min',
     TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     RATE_LIMIT_MAX_REQUESTS: '200',
-    AUTH_RATE_LIMIT_MAX_REQUESTS: '5',
+    AUTH_RATE_LIMIT_MAX_REQUESTS: '15',
     ...overrides
   });
 }
 
-describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
+describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
@@ -33,8 +39,47 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     }
   });
 
+  it('enforces production database safety and rejects SQLite or missing secrets outside dev/test', () => {
+    expect(() => loadConfig({ NODE_ENV: 'production', STORAGE_DRIVER: 'sqlite' })).toThrow();
+    expect(() => loadConfig({ NODE_ENV: 'production', STORAGE_DRIVER: 'postgres' })).toThrow();
+    expect(() => loadConfig({ STORAGE_DRIVER: 'sqlite' })).toThrow();
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        STORAGE_DRIVER: 'postgres',
+        DATABASE_URL: 'sqlite://./local.db'
+      })
+    ).toThrow();
+    expect(() => createStorageRepository({ driver: 'sqlite', nodeEnv: 'production' })).toThrow();
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        STORAGE_DRIVER: 'postgres',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+        TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        WORKER_SHARED_SECRET: 'prod-worker-secret-at-least-32-characters',
+        SCHEDULER_SHARED_SECRET: 'prod-scheduler-secret-at-least-32-chars',
+        ALLOWED_ORIGINS: '*'
+      })
+    ).toThrow();
+
+    const validProd = loadConfig({
+      NODE_ENV: 'production',
+      STORAGE_DRIVER: 'postgres',
+      DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+      TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      WORKER_SHARED_SECRET: 'prod-worker-secret-at-least-32-characters',
+      SCHEDULER_SHARED_SECRET: 'prod-scheduler-secret-at-least-32-chars',
+      ALLOWED_ORIGINS: 'https://control.autotube.example'
+    });
+    expect(validProd.storageDriver).toBe('postgres');
+    expect(validProd.host).toBe('0.0.0.0');
+    expect(validProd.trustProxy).toBe(1);
+  });
+
   it('AT-02 & AT-32: reports healthy DB when connected and degraded 503 when DB fails', async () => {
-    const repo = createStorageRepository({ driver: 'sqlite', sqlitePath: ':memory:' });
+    const repo = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: ':memory:' });
     await repo.initialize();
     const app = createApp({ config: makeTestConfig(), repo });
 
@@ -52,38 +97,47 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     expect(degradedRes.body.database.error).toBeTruthy();
   });
 
-  it('AT-03 & AT-27: authenticates owner securely, revokes logout, and redacts credentials from logs', async () => {
+  it('AT-03 & AT-27: authenticates owner securely, blocks concurrent bootstrap races, revokes logout, and redacts logs', async () => {
     const logLines: string[] = [];
     const logger = new StructuredLogger((line) => logLines.push(line));
-    const repo = createStorageRepository({ driver: 'sqlite', sqlitePath: ':memory:' });
+    const repo = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: ':memory:' });
     await repo.initialize();
     cleanups.push(() => repo.close());
 
     const app = createApp({ config: makeTestConfig(), repo, logger });
 
-    const bootstrapRes = await request(app)
-      .post('/api/v1/auth/bootstrap')
-      .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026', displayName: 'Owner' });
-    expect(bootstrapRes.status).toBe(201);
-    const token = bootstrapRes.body.token as string;
-    expect(token.length).toBeGreaterThan(20);
+    // Fire 5 simultaneous bootstrap attempts: strictly 1 succeeds (201), 4 conflict (409)
+    const raceResults = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        request(app)
+          .post('/api/v1/auth/bootstrap')
+          .send({
+            email: `owner${idx}@autotube.local`,
+            password: 'StrongPassword#2026',
+            displayName: `Owner ${idx}`
+          })
+      )
+    );
+    const createdResponses = raceResults.filter((r) => r.status === 201);
+    const conflictResponses = raceResults.filter((r) => r.status === 409);
+    expect(createdResponses.length).toBe(1);
+    expect(conflictResponses.length).toBe(4);
+    expect(await repo.getUserCount()).toBe(1);
 
-    // Second bootstrap attempt is blocked with 409
-    const secondBootstrap = await request(app)
-      .post('/api/v1/auth/bootstrap')
-      .send({ email: 'attacker@evil.local', password: 'StrongPassword#2026' });
-    expect(secondBootstrap.status).toBe(409);
+    const winnerEmail = createdResponses[0]!.body.user.email as string;
+    const token = createdResponses[0]!.body.token as string;
+    expect(token.length).toBeGreaterThan(20);
 
     // Invalid login fails
     const badLogin = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'owner@autotube.local', password: 'WrongPassword!' });
+      .send({ email: winnerEmail, password: 'WrongPassword!' });
     expect(badLogin.status).toBe(401);
 
     // Valid login succeeds
     const goodLogin = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
+      .send({ email: winnerEmail, password: 'StrongPassword#2026' });
     expect(goodLogin.status).toBe(200);
     const loginToken = goodLogin.body.token as string;
 
@@ -91,7 +145,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
       .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${loginToken}`);
     expect(meRes.status).toBe(200);
-    expect(meRes.body.user.email).toBe('owner@autotube.local');
+    expect(meRes.body.user.email).toBe(winnerEmail);
 
     // Logout revokes token
     const logoutRes = await request(app)
@@ -104,7 +158,6 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
       .set('Authorization', `Bearer ${loginToken}`);
     expect(afterLogout.status).toBe(401);
 
-    // Log redaction check even if a secret is accidentally passed into logger
     logger.info('debug_test', {
       authorization: `Bearer ${token}`,
       password: 'StrongPassword#2026',
@@ -124,7 +177,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     });
 
     const config = makeTestConfig({ SQLITE_PATH: dbFile });
-    const repo1 = createStorageRepository({ driver: 'sqlite', sqlitePath: dbFile });
+    const repo1 = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: dbFile });
     await repo1.initialize();
     const app1 = createApp({ config, repo: repo1 });
 
@@ -150,10 +203,9 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     expect(created.status).toBe(201);
     const channelId = created.body.channel.id as string;
 
-    // Close DB cleanly to simulate API restart
     await repo1.close();
 
-    const repo2 = createStorageRepository({ driver: 'sqlite', sqlitePath: dbFile });
+    const repo2 = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: dbFile });
     await repo2.initialize();
     cleanups.push(() => repo2.close());
     const app2 = createApp({ config, repo: repo2 });
@@ -167,39 +219,39 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     expect(fetched.body.channel.connectionStatus).toBe('disconnected');
   });
 
-  it('AT-26: AutoTube Shield blocks unauthorized access, CORS spoofing, bad worker tokens, and enforces rate limits', async () => {
-    const repo = createStorageRepository({ driver: 'sqlite', sqlitePath: ':memory:' });
+  it('AT-26: AutoTube Shield blocks unauthorized access, CORS spoofing, bad worker/scheduler tokens, and rate limits', async () => {
+    const repo = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: ':memory:' });
     await repo.initialize();
     cleanups.push(() => repo.close());
 
     const config = makeTestConfig({ AUTH_RATE_LIMIT_MAX_REQUESTS: '2' });
     const app = createApp({ config, repo });
 
-    // Bootstrap owner first before exhausting auth rate limit from this test IP
     const boot = await request(app)
       .post('/api/v1/auth/bootstrap')
       .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
     expect(boot.status).toBe(201);
 
-    // Unauthenticated API access rejected
     const unauth = await request(app).get('/api/v1/channels');
     expect(unauth.status).toBe(401);
 
-    // Unlisted CORS origin blocked
     const corsBlocked = await request(app)
       .get('/api/health')
       .set('Origin', 'https://evil-phishing-site.example');
     expect(corsBlocked.status).toBe(403);
     expect(corsBlocked.body.error).toBe('CORS_ORIGIN_BLOCKED');
 
-    // Invalid worker token blocked
     const badWorker = await request(app)
       .post('/api/v1/workers/heartbeat')
       .set('X-Worker-Token', 'wrong-secret')
       .send({ workerId: 'w-1', environment: 'linux', capabilities: [] });
     expect(badWorker.status).toBe(403);
 
-    // Auth rate limit triggers after max requests (bootstrap counted as 1; 2 logins hit cap)
+    const badScheduler = await request(app)
+      .post('/api/v1/scheduler/tick')
+      .set('X-Scheduler-Token', 'wrong-scheduler-secret');
+    expect(badScheduler.status).toBe(403);
+
     await request(app).post('/api/v1/auth/login').send({ email: 'a@b.com', password: 'x' });
     const rateLimited = await request(app)
       .post('/api/v1/auth/login')
@@ -214,19 +266,15 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
     expect(eventTypes).toContain('UNAUTHORIZED_API_ACCESS');
     expect(eventTypes).toContain('CORS_ORIGIN_BLOCKED');
     expect(eventTypes).toContain('UNAUTHORIZED_WORKER_ACCESS');
+    expect(eventTypes).toContain('UNAUTHORIZED_SCHEDULER_ACCESS');
     expect(eventTypes).toContain('AUTH_RATE_LIMIT_EXCEEDED');
   });
 
-  it('supports task deduplication, worker leases, automation pause, and AES-256-GCM secret vaulting', async () => {
-    const keyHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-    const sealed = encryptSecret('oauth_refresh_token_demo', keyHex);
-    expect(sealed).not.toContain('oauth_refresh_token_demo');
-    expect(decryptSecret(sealed, keyHex)).toBe('oauth_refresh_token_demo');
-
-    const repo = createStorageRepository({ driver: 'sqlite', sqlitePath: ':memory:' });
+  it('enforces worker lease ownership, timeout recovery, retry limits, and zero-cost scheduler quotas', async () => {
+    const repo = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: ':memory:' });
     await repo.initialize();
     cleanups.push(() => repo.close());
-    const config = makeTestConfig();
+    const config = makeTestConfig({ MAX_DAILY_WORKER_RUNS: '1' });
     const app = createApp({ config, repo });
 
     const boot = await request(app)
@@ -234,85 +282,170 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1)', () => {
       .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
     const token = boot.body.token as string;
 
-    const chan = await request(app)
-      .post('/api/v1/channels')
-      .set('Authorization', `Bearer ${token}`)
-      .send({
-        channelName: 'Tech Atlas',
-        niche: 'Technology',
-        targetAudience: 'Developers',
-        publishingMode: 'autopilot'
-      });
-    const channelId = chan.body.channel.id as string;
-
-    // Autopilot cannot activate while YouTube OAuth is disconnected
-    const blockedResume = await request(app)
-      .post(`/api/v1/channels/${channelId}/automation/resume`)
-      .set('Authorization', `Bearer ${token}`);
-    expect(blockedResume.status).toBe(409);
-
-    // Pause works cleanly
-    const paused = await request(app)
-      .post(`/api/v1/channels/${channelId}/automation/pause`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ reason: 'Owner manual halt' });
-    expect(paused.status).toBe(200);
-    expect(paused.body.channel.automationActive).toBe(false);
-
-    // Task creation + idempotency key deduplication
-    const t1 = await request(app)
+    // Create task
+    const created = await request(app)
       .post('/api/v1/tasks')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        channelId,
-        objective: 'Verify cloud FFmpeg worker capability',
+        objective: 'Test lease recovery and retry bounds',
         triggerSource: 'system_probe',
-        idempotencyKey: 'probe-12345',
-        resourceReqs: { requiresFfmpeg: true, maxDurationSec: 30 }
+        idempotencyKey: 'lease-test-1'
       });
-    expect(t1.status).toBe(201);
+    expect(created.status).toBe(201);
+    const taskId = created.body.task.id as string;
 
-    const t1Dup = await request(app)
-      .post('/api/v1/tasks')
-      .set('Authorization', `Bearer ${token}`)
-      .send({
-        channelId,
-        objective: 'Verify cloud FFmpeg worker capability',
-        triggerSource: 'system_probe',
-        idempotencyKey: 'probe-12345'
-      });
-    expect(t1Dup.status).toBe(200);
-    expect(t1Dup.body.deduplicated).toBe(true);
-    expect(t1Dup.body.task.id).toBe(t1.body.task.id);
-
-    // Worker registers heartbeat, claims task, completes it
-    const hb = await request(app)
-      .post('/api/v1/workers/heartbeat')
-      .set('X-Worker-Token', config.workerSharedSecret)
-      .send({
-        workerId: 'gha-ubuntu-1',
-        environment: 'github-actions-linux',
-        ffmpegVersion: 'ffmpeg version 6.1.1',
-        capabilities: ['ffmpeg', 'ffprobe']
-      });
-    expect(hb.status).toBe(200);
-
-    const leased = await request(app)
+    // Worker A leases task
+    const leaseA = await request(app)
       .post('/api/v1/workers/lease')
       .set('X-Worker-Token', config.workerSharedSecret)
-      .send({ workerId: 'gha-ubuntu-1' });
-    expect(leased.status).toBe(200);
-    expect(leased.body.task.state).toBe('RUNNING');
+      .send({ workerId: 'worker-alpha', leaseSeconds: 30 });
+    expect(leaseA.status).toBe(200);
+    expect(leaseA.body.task.leasedByWorkerId).toBe('worker-alpha');
 
-    const completed = await request(app)
-      .post(`/api/v1/workers/tasks/${t1.body.task.id}/complete`)
+    // Worker B cannot hijack or complete Worker A's lease
+    const hijackHb = await request(app)
+      .post(`/api/v1/workers/tasks/${taskId}/heartbeat`)
       .set('X-Worker-Token', config.workerSharedSecret)
-      .send({
-        workerId: 'gha-ubuntu-1',
-        status: 'ANALYZED',
-        verificationEvidence: { probePassed: true }
-      });
-    expect(completed.status).toBe(200);
-    expect(completed.body.task.state).toBe('ANALYZED');
+      .send({ workerId: 'worker-beta', leaseSeconds: 60 });
+    expect(hijackHb.status).toBe(403);
+    expect(hijackHb.body.error).toBe('LEASE_OWNERSHIP_MISMATCH');
+
+    const hijackComplete = await request(app)
+      .post(`/api/v1/workers/tasks/${taskId}/complete`)
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-beta', status: 'ANALYZED' });
+    expect(hijackComplete.status).toBe(403);
+
+    // Worker A fails retryably -> requeued (retryCount = 1)
+    const retry1 = await request(app)
+      .post(`/api/v1/workers/tasks/${taskId}/complete`)
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-alpha', status: 'FAILED', retryable: true, errorInfo: 'Transient error 1' });
+    expect(retry1.status).toBe(200);
+    expect(retry1.body.task.state).toBe('QUEUED');
+    expect(retry1.body.task.retryCount).toBe(1);
+
+    // Simulate lease expiry recovery via reclaimExpiredLeases
+    const leaseB = await request(app)
+      .post('/api/v1/workers/lease')
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-beta', leaseSeconds: 30 });
+    expect(leaseB.body.task.state).toBe('RUNNING');
+
+    const futureIso = new Date(Date.now() + 120_000).toISOString();
+    const reclaimed = await repo.reclaimExpiredLeases(futureIso);
+    expect(reclaimed.length).toBe(1);
+    expect(reclaimed[0]!.state).toBe('QUEUED');
+    expect(reclaimed[0]!.retryCount).toBe(2);
+
+    // Exhaust maxRetries (3) -> final failure moves to FAILED permanently
+    await request(app)
+      .post('/api/v1/workers/lease')
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-gamma', leaseSeconds: 30 });
+    const retry3 = await request(app)
+      .post(`/api/v1/workers/tasks/${taskId}/complete`)
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-gamma', status: 'FAILED', retryable: true, errorInfo: 'Transient error 3' });
+    expect(retry3.body.task.retryCount).toBe(3);
+    expect(retry3.body.task.state).toBe('QUEUED');
+
+    await request(app)
+      .post('/api/v1/workers/lease')
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-delta', leaseSeconds: 30 });
+    const terminalFail = await request(app)
+      .post(`/api/v1/workers/tasks/${taskId}/complete`)
+      .set('X-Worker-Token', config.workerSharedSecret)
+      .send({ workerId: 'worker-delta', status: 'FAILED', retryable: true, errorInfo: 'Exhausted' });
+    expect(terminalFail.body.task.state).toBe('FAILED');
+
+    // Scheduler tick when GitHub dispatch not configured reports honestly; enforces daily quota cap
+    await request(app)
+      .post('/api/v1/tasks')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ objective: 'Queued task', triggerSource: 'system_probe', idempotencyKey: 'sched-test-1' });
+    const tickUnconfigured = await request(app)
+      .post('/api/v1/scheduler/tick')
+      .set('X-Scheduler-Token', config.schedulerSharedSecret);
+    expect(tickUnconfigured.status).toBe(200);
+    expect(tickUnconfigured.body.dispatched).toBe(false);
+    expect(tickUnconfigured.body.reason).toBe('github_dispatch_not_configured');
+
+    await repo.recordWorkerDispatchRun({ triggerSource: 'scheduler', taskId: null, status: 'dispatched' });
+    const tickQuotaBlocked = await request(app)
+      .post('/api/v1/scheduler/tick')
+      .set('X-Scheduler-Token', config.schedulerSharedSecret);
+    expect(tickQuotaBlocked.status).toBe(429);
+    expect(tickQuotaBlocked.body.reason).toBe('zero_cost_quota_exhausted');
+  });
+
+  it('validates storage adapter limits, path safety, cleanup policies, and AES-256-GCM vaulting', async () => {
+    const keyHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const sealed = encryptSecret('oauth_refresh_token_demo', keyHex);
+    expect(sealed).not.toContain('oauth_refresh_token_demo');
+    expect(decryptSecret(sealed, keyHex)).toBe('oauth_refresh_token_demo');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autotube-storage-'));
+    cleanups.push(async () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const repo = createStorageRepository({ driver: 'sqlite', nodeEnv: 'test', sqlitePath: ':memory:' });
+    await repo.initialize();
+    cleanups.push(() => repo.close());
+
+    // Supabase Free 50 MB single-file upload limit enforced before network calls
+    const supa = new SupabaseArtifactStorage(
+      { url: 'https://example.supabase.co', serviceKey: 'dummy', bucket: 'assets' },
+      repo
+    );
+    const oversized = Buffer.alloc(SUPABASE_FREE_MAX_FILE_BYTES + 1);
+    await expect(
+      supa.putObject({
+        category: 'rendered_video',
+        objectKey: 'videos/too-big.mp4',
+        data: oversized,
+        mimeType: 'video/mp4'
+      })
+    ).rejects.toThrow(/50 MB/);
+
+    // LocalTempArtifactStorage enforces path traversal, total quota, and TTL cleanup
+    const localStore = new LocalTempArtifactStorage(tmpDir, repo, 2048);
+    await expect(
+      localStore.putObject({
+        category: 'temp_asset',
+        objectKey: '../escape.txt',
+        data: Buffer.from('bad'),
+        mimeType: 'text/plain'
+      })
+    ).rejects.toThrow(/Unsafe storage object key/);
+
+    const saved = await localStore.putObject({
+      category: 'temp_asset',
+      objectKey: 'temp/scene1.bmp',
+      data: Buffer.alloc(1024, 1),
+      mimeType: 'image/bmp',
+      ttlHours: 1
+    });
+    expect(saved.sizeBytes).toBe(1024);
+
+    // Exceeding total quota rejects cleanly
+    await expect(
+      localStore.putObject({
+        category: 'thumbnail',
+        objectKey: 'thumbs/overflow.png',
+        data: Buffer.alloc(1500, 2),
+        mimeType: 'image/png'
+      })
+    ).rejects.toThrow(/quota exceeded/);
+
+    // Cleanup past TTL deletes file and updates DB record
+    const futureIso = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const cleanupReport = await localStore.runCleanup(futureIso);
+    expect(cleanupReport.deleted).toBe(1);
+    expect(fs.existsSync(path.join(tmpDir, 'temp/scene1.bmp'))).toBe(false);
+    const afterRecord = await repo.getStorageObjectByKey('temp/scene1.bmp');
+    expect(afterRecord?.deletedAt).not.toBeNull();
   });
 });

@@ -49,8 +49,21 @@ export function createAuthRouter(
       const payload = parseBody(BootstrapOwnerSchema, req.body, res);
       if (!payload) return;
 
-      const userCount = await repo.getUserCount();
-      if (userCount > 0) {
+      const rawToken = generateOpaqueToken();
+      const expiresAt = new Date(Date.now() + config.sessionTtlHours * 3600_000).toISOString();
+      const outcome = await repo.bootstrapOwnerIfEmpty({
+        userId: crypto.randomUUID(),
+        email: payload.email,
+        displayName: payload.displayName ?? null,
+        passwordHash: hashPassword(payload.password),
+        sessionId: crypto.randomUUID(),
+        tokenHash: hashToken(rawToken),
+        userAgent: req.header('user-agent') ?? null,
+        ipAddress: req.ip ?? null,
+        expiresAt
+      });
+
+      if (outcome.status === 'already_exists') {
         await safeRecordSecurityEvent(repo, logger, {
           eventType: 'OWNER_BOOTSTRAP_CONFLICT',
           severity: 'high',
@@ -65,33 +78,15 @@ export function createAuthRouter(
         return;
       }
 
-      const user = await repo.createOwnerUser({
-        id: crypto.randomUUID(),
-        email: payload.email,
-        displayName: payload.displayName ?? null,
-        passwordHash: hashPassword(payload.password)
-      });
-
-      const rawToken = generateOpaqueToken();
-      const expiresAt = new Date(Date.now() + config.sessionTtlHours * 3600_000).toISOString();
-      await repo.createSession({
-        id: crypto.randomUUID(),
-        userId: user.id,
-        tokenHash: hashToken(rawToken),
-        userAgent: req.header('user-agent') ?? null,
-        ipAddress: req.ip ?? null,
-        expiresAt
-      });
-
       await safeRecordSecurityEvent(repo, logger, {
         eventType: 'OWNER_BOOTSTRAPPED',
         severity: 'info',
         source: 'auth_bootstrap',
         ipAddress: req.ip ?? null,
-        details: { userId: user.id, correlationId: req.correlationId }
+        details: { userId: outcome.user.id, correlationId: req.correlationId }
       });
 
-      res.status(201).json({ token: rawToken, expiresAt, user });
+      res.status(201).json({ token: rawToken, expiresAt, user: outcome.user });
     })
   );
 

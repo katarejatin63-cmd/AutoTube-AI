@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch src/dev.ts",
     "start": "node dist/server.js",
     "migrate": "node dist/db/migrate.js",
     "test": "vitest run"

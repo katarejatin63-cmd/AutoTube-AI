@@ -2,8 +2,9 @@
 
 | Phase | Milestone | Primary Deliverables | Current State |
 |---|---|---|---|
-| **Phase 0** | Existing Project Audit | Environment audit, free cloud feasibility (`INFRASTRUCTURE.md`), GitHub skill license review, stack selection | IMPLEMENTED |
-| **Phase 1** | Application Foundation | Monorepo, PostgreSQL schema & migrations, Cloud Express API + AutoTube Shield baseline, Owner auth, Channel Config CRUD, Task Queue & Worker Heartbeat, Electron + React Desktop UI | FUNCTIONALLY VERIFIED (Local; Cloud DB/Deploy pending owner accounts) |
+| **Phase 0** | Existing Project Audit | Environment audit, free cloud feasibility, GitHub skill license review, stack selection | FUNCTIONALLY VERIFIED |
+| **Phase 1** | Application Foundation | Monorepo, PostgreSQL schema & migrations, Cloud Express API + AutoTube Shield baseline, Owner auth, Channel Config CRUD, Task Queue & Worker Heartbeat, Electron + React Desktop UI | FUNCTIONALLY VERIFIED (Local) |
+| **Phase 1.1** | Cloud Readiness, Worker Validation & Security Hardening | Production SQLite prohibition, official cloud doc recheck, atomic bootstrap, worker lease ownership/recovery/retries, Cloudflare scheduler cron blueprint, zero-cost quota guardrails, storage adapters (`LocalTemp`, `Supabase <=50MB`, `Backblaze B2`), real multi-scene subtitled MP4 render + FFprobe validation | FUNCTIONALLY VERIFIED (Local/Static; Live Cloud Deploy Pending Owner Accounts) |
 | **Phase 2** | YouTube Account Integration | Google OAuth 2.0 flow, encrypted refresh tokens, channel identification, health checks, revocation/disconnect | NOT STARTED |
 | **Phase 3** | Channel Brain & AI Skills | Channel persistent memory, semantic duplicate detection, GitHub Skill Manager (`SKILL.md` inspector & registry), research engine | NOT STARTED |
 | **Phase 4** | AI Content Generation | Topic ranking with evidence, original scripts, scene storyboards, provider-independent free LLM adapters | NOT STARTED |

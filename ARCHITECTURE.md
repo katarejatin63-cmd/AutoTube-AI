@@ -1,39 +1,45 @@
 # ARCHITECTURE.md — AutoTube AI System Architecture
 
-## 1. High-Level Boundaries
+## 1. High-Level Boundaries & Ephemeral Batch Worker Flow
 
-AutoTube AI enforces strict separation between the local desktop control centre, the cloud control API, the persistent PostgreSQL state store, and the isolated cloud rendering/AI worker.
+AutoTube AI cleanly separates the local desktop control centre, the cloud control API, PostgreSQL state persistence, lightweight edge scheduling, and bounded ephemeral batch rendering workers.
 
 ```
 [Desktop UI: Electron + React + Vite (Windows)]
-          |  HTTPS + Owner Session Auth + CSRF/Origin Checks
+          |  HTTPS + Owner Bearer Auth
           v
-[Cloud API + AutoTube Shield: Node.js + Express (Render Native)]
-          |---> [PostgreSQL: Supabase / Neon (Migrations + State)]
-          |---> [GitHub API: workflow_dispatch]
+[Cloud API + AutoTube Shield: Node.js + Express (Render Native, 0.0.0.0:$PORT)]
+          |---> [PostgreSQL: Supabase / Neon (001 + 002 Migrations)]
+          |---> [Artifact Storage Adapter: Backblaze B2 Private / Supabase <=50MB / Ephemeral Temp]
           |
-[Cloud Scheduler: Cloudflare Worker Cron] ---> [Cloud API /scheduler/tick]
-          |
+[Cloud Scheduler: Cloudflare Worker Cron (*/15m UTC, <=10ms CPU)]
+          |  POST /api/v1/scheduler/tick (X-Scheduler-Token)
           v
-[Cloud Worker + FFmpeg: GitHub Actions ubuntu-latest (packages/worker)]
-   - Cortex Orchestrator (Fast deterministic path / Deep AI path)
-   - Declarative GitHub Skill Loader (untrusted input isolation)
-   - Research / Script / TTS / Visuals / FFmpeg Render / QA
-   - YouTube Data API v3 Resumable Upload & Analytics Sync
+[Cloud API: Reclaim expired leases -> Cleanup TTL artifacts -> Check daily/monthly quotas]
+          |  GitHub REST workflow_dispatch (only when queued tasks & quota allow)
+          v
+[Ephemeral Batch Worker: GitHub Actions ubuntu-latest (packages/worker --once)]
+   1. Probe native FFmpeg / FFprobe binaries & register heartbeat
+   2. Claim leased job (POST /api/v1/workers/lease, lease_expires_at)
+   3. Retrieve inputs & render MP4 via native FFmpeg
+   4. Validate MP4 via FFprobe (streams, codecs, duration, resolution)
+   5. Renew lease heartbeat during long jobs
+   6. Upload verified output via storage adapter (or YouTube in Phase 7)
+   7. Report verified completion / retryable failure & terminate runner safely
 ```
 
 ## 2. Monorepo Module Structure
 
-| Package / App | Responsibility | Key Dependencies |
-|---|---|---|
-| `packages/shared` | Canonical domain schemas, task state machine, AutoTube Shield redaction/sanitization rules, error codes | `zod` |
-| `packages/api` | Express REST API, AutoTube Shield security middleware, owner authentication, DB adapter (`pg` + `node:sqlite` dev/test fallback), task orchestrator & scheduler dispatch | `express`, `helmet`, `cors`, `express-rate-limit`, `pg`, `dotenv` |
-| `packages/worker` | Independent cloud background worker: heartbeats, job lease claims, FFmpeg capability probe, and Phase 3–8 production pipeline execution | `@autotube/shared`, native `ffmpeg`/`ffprobe` |
-| `apps/desktop` | Electron shell + React + Vite dark control centre; communicates solely with the Cloud API; zero local production rendering | `electron`, `react`, `react-dom`, `vite`, `lucide-react` |
+| Module | Responsibility |
+|---|---|
+| `packages/shared` | Canonical Zod schemas, 17-state task state machine, recursive credential redactor |
+| `packages/api` | Express API, AutoTube Shield middleware, atomic owner bootstrap, PostgreSQL (`pg`) & dev/test `node:sqlite` adapters, worker lease/retry/scheduler engine, artifact storage adapters |
+| `packages/worker` | Ephemeral cloud worker (`--once` / `--poll`), FFmpeg/FFprobe binary probe, real multi-scene subtitled MP4 synthetic renderer & FFprobe validator |
+| `workers/scheduler-cron` | Lightweight Cloudflare Worker Cron trigger blueprint (`<= 10 ms` CPU, zero media work) |
+| `apps/desktop` | Hardened Electron `36.9.5` + React + Vite dark control centre; never runs production rendering or scheduling |
 
-## 3. Core Data & Security Invariants
+## 3. Core Data & Environment Invariants
 
-1. **No Docker:** All services run natively via Node.js/TypeScript and OS-native FFmpeg binaries.
-2. **No Desktop Cloud-Fallback:** The Electron app is strictly a control plane. Offline/background video tasks run only on cloud workers.
-3. **Secrets Isolation:** OAuth refresh tokens, API secrets, and DB credentials reside strictly in server/cloud environment variables and encrypted DB columns (AES-256-GCM). Never exposed to React renderer logs, IPC returns, or AI skills.
-4. **Database Adapter Honesty:** Production requires PostgreSQL (`DATABASE_URL`). Automated tests and offline local bootstrap may use built-in `node:sqlite` (`STORAGE_DRIVER=sqlite`), which `GET /api/health` explicitly reports rather than masquerading as a connected cloud database.
+1. **Strict Production DB Enforcement:** SQLite (`node:sqlite`) is permitted ONLY when `NODE_ENV=development` or `NODE_ENV=test`. Unset `NODE_ENV` or `NODE_ENV=production` requires `STORAGE_DRIVER=postgres` and a valid `postgres://` / `postgresql://` `DATABASE_URL` or startup aborts.
+2. **No Docker:** All components run natively via Node.js/TypeScript and OS-native FFmpeg binaries.
+3. **Zero-Cost Guardrails:** Scheduler refuses worker dispatch once `MAX_DAILY_WORKER_RUNS` or `MAX_MONTHLY_WORKER_RUNS` is reached; storage adapters enforce single-file and total byte caps before upload.

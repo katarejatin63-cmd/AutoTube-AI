@@ -1,9 +1,19 @@
 import { Router } from 'express';
-import { WorkerHeartbeatSchema, WorkerTaskCompletionSchema } from '@autotube/shared';
+import {
+  WorkerHeartbeatSchema,
+  WorkerLeaseRequestSchema,
+  WorkerTaskCompletionSchema,
+  WorkerTaskHeartbeatSchema
+} from '@autotube/shared';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
 import type { StructuredLogger } from '../security/logger.js';
-import { requireOwnerAuth, requireWorkerAuth } from '../security/shield.js';
+import {
+  requireOwnerAuth,
+  requireWorkerAuth,
+  safeRecordSecurityEvent,
+  type AuthenticatedRequest
+} from '../security/shield.js';
 import { asyncRoute, parseBody } from './helpers.js';
 
 export function createWorkersRouter(
@@ -39,43 +49,103 @@ export function createWorkersRouter(
     '/lease',
     workerAuth,
     asyncRoute(async (req, res) => {
-      const workerId = typeof req.body?.workerId === 'string' ? req.body.workerId.trim() : '';
-      if (workerId.length < 3) {
-        res.status(400).json({ error: 'VALIDATION_ERROR', message: 'workerId is required' });
+      const payload = parseBody(WorkerLeaseRequestSchema, req.body, res);
+      if (!payload) return;
+      await repo.reclaimExpiredLeases();
+      const task = await repo.claimNextQueuedTask(payload.workerId, payload.leaseSeconds);
+      res.json({ task });
+    })
+  );
+
+  router.post(
+    '/tasks/:id/heartbeat',
+    workerAuth,
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
+      const payload = parseBody(WorkerTaskHeartbeatSchema, req.body, res);
+      if (!payload) return;
+
+      const outcome = await repo.renewTaskLease(
+        String(req.params.id),
+        payload.workerId,
+        payload.leaseSeconds,
+        payload.progressNote
+      );
+
+      if (outcome.status === 'not_found') {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Task not found' });
         return;
       }
-      const task = await repo.claimNextQueuedTask(workerId);
-      res.json({ task });
+      if (outcome.status === 'lease_ownership_mismatch') {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'UNAUTHORIZED_LEASE_MUTATION',
+          severity: 'high',
+          source: 'worker_lease_heartbeat',
+          ipAddress: req.ip ?? null,
+          details: { taskId: String(req.params.id), workerId: payload.workerId, currentOwner: outcome.currentOwner }
+        });
+        res.status(403).json({
+          error: 'LEASE_OWNERSHIP_MISMATCH',
+          message: 'Worker does not own active lease for this task'
+        });
+        return;
+      }
+      if (outcome.status === 'invalid_state') {
+        res.status(409).json({
+          error: 'INVALID_STATE',
+          message: `Cannot renew lease for task in state ${outcome.currentState}`
+        });
+        return;
+      }
+
+      res.json({ task: outcome.task });
     })
   );
 
   router.post(
     '/tasks/:id/complete',
     workerAuth,
-    asyncRoute(async (req, res) => {
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
       const payload = parseBody(WorkerTaskCompletionSchema, req.body, res);
       if (!payload) return;
-      try {
-        const updated = await repo.transitionTask(String(req.params.id), payload.status, {
-          eventName: `WORKER_${payload.status}`,
-          verificationEvidence: {
-            workerId: payload.workerId,
-            ...payload.verificationEvidence
-          },
-          resultEvidence: payload.verificationEvidence,
+
+      const outcome = await repo.completeLeasedTask(
+        String(req.params.id),
+        payload.workerId,
+        payload.status,
+        {
+          retryable: payload.retryable,
+          verificationEvidence: payload.verificationEvidence,
           errorInfo: payload.errorInfo ?? null
-        });
-        if (!updated) {
-          res.status(404).json({ error: 'NOT_FOUND', message: 'Task not found' });
-          return;
         }
-        res.json({ task: updated });
-      } catch (err) {
-        res.status(409).json({
-          error: 'INVALID_TRANSITION',
-          message: err instanceof Error ? err.message : 'Invalid state transition'
-        });
+      );
+
+      if (outcome.status === 'not_found') {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Task not found' });
+        return;
       }
+      if (outcome.status === 'lease_ownership_mismatch') {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'UNAUTHORIZED_LEASE_MUTATION',
+          severity: 'high',
+          source: 'worker_lease_complete',
+          ipAddress: req.ip ?? null,
+          details: { taskId: String(req.params.id), workerId: payload.workerId, currentOwner: outcome.currentOwner }
+        });
+        res.status(403).json({
+          error: 'LEASE_OWNERSHIP_MISMATCH',
+          message: 'Worker does not own active lease for this task'
+        });
+        return;
+      }
+      if (outcome.status === 'invalid_state') {
+        res.status(409).json({
+          error: 'INVALID_STATE',
+          message: `Cannot complete task in state ${outcome.currentState}`
+        });
+        return;
+      }
+
+      res.json({ task: outcome.task });
     })
   );
 

@@ -5,6 +5,7 @@ import type {
   CreateTaskInput,
   DashboardOverviewResponse,
   SecurityEventRecord,
+  StorageAssetCategory,
   TaskEventRecord,
   TaskRecord,
   TaskState,
@@ -36,6 +37,31 @@ export interface StorageHealth {
   error: string | null;
 }
 
+export type BootstrapResult =
+  | { status: 'created'; user: UserSummary }
+  | { status: 'already_exists' };
+
+export type LeaseMutationResult =
+  | { status: 'updated'; task: TaskRecord }
+  | { status: 'not_found' }
+  | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+  | { status: 'invalid_state'; currentState: TaskState };
+
+export interface StorageObjectRecord {
+  id: string;
+  taskId: string | null;
+  projectId: string | null;
+  category: StorageAssetCategory;
+  provider: string;
+  objectKey: string;
+  sizeBytes: number;
+  mimeType: string;
+  checksumSha256: string;
+  expiresAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
 export interface StorageRepository {
   readonly driver: 'postgres' | 'sqlite-dev';
   initialize(): Promise<void>;
@@ -43,12 +69,17 @@ export interface StorageRepository {
   close(): Promise<void>;
 
   getUserCount(): Promise<number>;
-  createOwnerUser(input: {
-    id: string;
+  bootstrapOwnerIfEmpty(input: {
+    userId: string;
     email: string;
     displayName: string | null;
     passwordHash: string;
-  }): Promise<UserSummary>;
+    sessionId: string;
+    tokenHash: string;
+    userAgent: string | null;
+    ipAddress: string | null;
+    expiresAt: string;
+  }): Promise<BootstrapResult>;
   findUserByEmail(email: string): Promise<StoredUserRecord | null>;
   findUserById(id: string): Promise<UserSummary | null>;
 
@@ -77,6 +108,7 @@ export interface StorageRepository {
 
   listTasksByUser(userId: string, stateFilter?: TaskState): Promise<TaskRecord[]>;
   getTaskById(userId: string, taskId: string): Promise<TaskRecord | null>;
+  countQueuedTasks(): Promise<number>;
   createTask(userId: string, input: CreateTaskInput): Promise<CreateTaskResult>;
   transitionTask(
     taskId: string,
@@ -89,10 +121,51 @@ export interface StorageRepository {
       resultEvidence?: Record<string, unknown> | null;
     }
   ): Promise<TaskRecord | null>;
-  claimNextQueuedTask(workerId: string): Promise<TaskRecord | null>;
+  claimNextQueuedTask(workerId: string, leaseSeconds?: number): Promise<TaskRecord | null>;
+  renewTaskLease(
+    taskId: string,
+    workerId: string,
+    leaseSeconds: number,
+    progressNote?: string
+  ): Promise<LeaseMutationResult>;
+  completeLeasedTask(
+    taskId: string,
+    workerId: string,
+    nextState: 'RUNNING' | 'ANALYZED' | 'FAILED' | 'BLOCKED',
+    options?: {
+      retryable?: boolean;
+      verificationEvidence?: Record<string, unknown>;
+      errorInfo?: string | null;
+    }
+  ): Promise<LeaseMutationResult>;
+  reclaimExpiredLeases(nowIso?: string): Promise<TaskRecord[]>;
 
   upsertWorkerHeartbeat(input: WorkerHeartbeatInput): Promise<WorkerHeartbeatRecord>;
   listWorkers(): Promise<WorkerHeartbeatRecord[]>;
+
+  recordWorkerDispatchRun(input: {
+    triggerSource: string;
+    taskId: string | null;
+    status: string;
+    details?: Record<string, unknown>;
+  }): Promise<void>;
+  countWorkerDispatchRunsSince(sinceIso: string): Promise<number>;
+
+  recordStorageObject(input: {
+    taskId?: string | null;
+    projectId?: string | null;
+    category: StorageAssetCategory;
+    provider: string;
+    objectKey: string;
+    sizeBytes: number;
+    mimeType: string;
+    checksumSha256: string;
+    expiresAt: string | null;
+  }): Promise<StorageObjectRecord>;
+  getStorageObjectByKey(objectKey: string): Promise<StorageObjectRecord | null>;
+  listExpiredStorageObjects(nowIso: string): Promise<StorageObjectRecord[]>;
+  markStorageObjectDeleted(id: string, deletedAtIso: string): Promise<void>;
+  getActiveStorageUsageBytes(provider?: string): Promise<number>;
 
   recordSecurityEvent(input: {
     eventType: string;

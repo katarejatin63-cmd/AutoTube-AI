@@ -4,6 +4,7 @@ import type {
   ConnectionStatus,
   PublishingMode,
   SecurityEventRecord,
+  StorageAssetCategory,
   TaskEventRecord,
   TaskRecord,
   TaskState,
@@ -11,6 +12,7 @@ import type {
   VideoFormat,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
+import type { StorageObjectRecord } from './types.js';
 
 export function parseJsonColumn<T>(raw: unknown, fallback: T): T {
   if (raw === null || raw === undefined) {
@@ -134,6 +136,10 @@ export function mapTaskRow(row: Record<string, unknown>, events?: TaskEventRecor
       maxDurationSec: typeof reqs.maxDurationSec === 'number' ? reqs.maxDurationSec : 120
     },
     permissionState: String(row.permission_state),
+    leasedByWorkerId: row.leased_by_worker_id ? String(row.leased_by_worker_id) : null,
+    leaseExpiresAt: row.lease_expires_at ? toIsoString(row.lease_expires_at) : null,
+    heartbeatAt: row.heartbeat_at ? toIsoString(row.heartbeat_at) : null,
+    timeoutSec: row.timeout_sec !== undefined ? Number(row.timeout_sec) : 1800,
     retryCount: Number(row.retry_count ?? 0),
     maxRetries: Number(row.max_retries ?? 3),
     verificationMethod: String(row.verification_method ?? 'worker_evidence'),
@@ -168,6 +174,23 @@ export function mapSecurityEventRow(row: Record<string, unknown>): SecurityEvent
     ipAddress: row.ip_address ? String(row.ip_address) : null,
     details: parseJsonColumn<Record<string, unknown>>(row.details_json, {}),
     timestamp: toIsoString(row.timestamp)
+  };
+}
+
+export function mapStorageObjectRow(row: Record<string, unknown>): StorageObjectRecord {
+  return {
+    id: String(row.id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    projectId: row.project_id ? String(row.project_id) : null,
+    category: row.category as StorageAssetCategory,
+    provider: String(row.provider),
+    objectKey: String(row.object_key),
+    sizeBytes: Number(row.size_bytes),
+    mimeType: String(row.mime_type),
+    checksumSha256: String(row.checksum_sha256),
+    expiresAt: row.expires_at ? toIsoString(row.expires_at) : null,
+    deletedAt: row.deleted_at ? toIsoString(row.deleted_at) : null,
+    createdAt: toIsoString(row.created_at)
   };
 }
 
