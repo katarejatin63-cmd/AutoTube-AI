@@ -1,13 +1,14 @@
 # CHANGELOG.md
 
+## [0.2.0] — Phase 2 YouTube OAuth 2.0 & Channel Integration (2026-12-24)
+- **Security Pre-Flight Fix:** Added `OWNER_BOOTSTRAP_SECRET` (`X-Bootstrap-Token` validated via `crypto.timingSafeEqual`) to prevent unauthorized visitor takeover of first-owner registration; extended log redactor for Google `1//*` refresh tokens and `4/*` authorization codes.
+- **Database Migration `003_youtube_oauth.sql`:** Added verified YouTube identity metadata, 8 explicit connection states (`DISCONNECTED`, `AUTHORIZATION_PENDING`, `CONNECTED`, `TOKEN_REFRESH_REQUIRED`, `REAUTHORIZATION_REQUIRED`, `PERMISSION_DENIED`, `PROVIDER_UNAVAILABLE`, `ERROR`), single-use `oauth_states`, and `api_quota_usage`.
+- **Google OAuth 2.0 & YouTube Identity Service:** Implemented server-side web-server OAuth flow (`youtube.readonly` minimal scope), AES-256-GCM refresh/access token vaulting, silent refresh, `invalid_grant` reauthorization transitions, `channels.list?mine=true` authoritative channel verification, remote token revocation + disconnect cleanup, and daily YouTube API quota tracking.
+- **Desktop UI & Electron Bridge:** Added Provisioning Token field to `AuthGate`, restricted Electron `shell.openExternal` to `https://accounts.google.com`, and upgraded `ChannelsView` with Connect/Reconnect, Verify Health, Disconnect, granted scopes, refresh-token health, API quota usage, and Google Testing-mode notice.
+- **Verification:** Added 5 mocked Google OAuth integration/security test suites (`youtubeOAuth.test.ts`); `pnpm typecheck`, `pnpm build`, `pnpm test` (`18/18`), and Electron E2E smoke test all passed.
+
 ## [0.1.1] — Phase 1.1 Cloud Readiness, Worker Validation & Security Hardening (2026-12-24)
-- **Production DB Safety:** Prohibited SQLite outside explicit `NODE_ENV=development` or `NODE_ENV=test` across `config.ts` and `db/factory.ts`; added strict `postgres://` URL validation, production secret validation (`SCHEDULER_SHARED_SECRET`, `WORKER_SHARED_SECRET`, `TOKEN_ENCRYPTION_KEY`), `0.0.0.0` production binding, and `trust proxy` configuration.
-- **Database Migration 002:** Added `002_worker_leases_and_storage.sql` introducing task lease ownership/timeout columns (`leased_by_worker_id`, `lease_expires_at`, `heartbeat_at`, `timeout_sec`), `storage_objects`, and `worker_dispatch_runs`.
-- **Security Hardening:** Implemented atomic transactional `bootstrapOwnerIfEmpty` (PostgreSQL `pg_advisory_xact_lock` / SQLite `BEGIN IMMEDIATE`) eliminating bootstrap race conditions; rejected wildcard `*` in `ALLOWED_ORIGINS`; isolated scheduler auth (`X-Scheduler-Token`); enforced worker lease ownership (`403 LEASE_OWNERSHIP_MISMATCH`).
-- **Cloud Worker & Scheduler Readiness:** Added lease heartbeat renewal (`/api/v1/workers/tasks/:id/heartbeat`), expired-lease recovery (`reclaimExpiredLeases`), retry bounds (`max_retries`), scheduler dispatch endpoint (`POST /api/v1/scheduler/tick`) with daily/monthly zero-cost quota guardrails, and lightweight Cloudflare Cron blueprint (`workers/scheduler-cron`).
-- **Storage Architecture:** Added `ArtifactStorageAdapter` (`LocalTempArtifactStorage`, `SupabaseArtifactStorage` enforcing 50 MB single-file cap, `BackblazeB2ArtifactStorage` private-bucket adapter) with path-traversal protection and TTL cleanup.
-- **Real FFmpeg Video Validation:** Added `syntheticRender.ts` generating 2 original 1280x720 BMP scenes, 4s two-tone WAV audio, and SRT subtitles, rendering a multi-scene subtitled `output.mp4` (`h264` + `aac`) verified via `ffprobe`, explicitly separating binary probe, command execution, actual render, and remote cloud execution levels.
-- **Infrastructure Audit Corrections:** Rechecked official docs (`docs.github.com`, `render.com`, `developers.cloudflare.com`, `supabase.com`, `backblaze.com`) and corrected `INFRASTRUCTURE.md` (notably private-repo `on: schedule` behavior and Render 30-day free DB expiry).
+- Enforced production PostgreSQL requirements, atomic owner bootstrap, task leases/retries/recovery, scheduler quotas, storage adapters, and real FFmpeg/FFprobe synthetic MP4 verification.
 
 ## [0.1.0] — Phase 0 Audit & Phase 1 Application Foundation (2026-12-24)
-- Completed initial Phase 0 workspace audit, monorepo setup (`shared`, `api`, `worker`, `desktop`), core documentation, PostgreSQL schema `001`, Cloud API + AutoTube Shield baseline, and Electron control centre.
+- Initialized greenfield monorepo, core documentation, schema `001`, Cloud API, AutoTube Shield baseline, worker probe, and Electron control centre.

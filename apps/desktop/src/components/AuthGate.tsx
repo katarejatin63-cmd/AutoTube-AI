@@ -24,6 +24,7 @@ export function AuthGate({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [bootstrapToken, setBootstrapToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,7 +48,8 @@ export function AuthGate({
         : await apiClient.bootstrapOwner({
             email,
             password,
-            displayName: displayName.trim() || undefined
+            displayName: displayName.trim() || undefined,
+            bootstrapToken: bootstrapToken.trim()
           });
       onAuthenticated(res.user);
     } catch (err) {
@@ -111,14 +113,26 @@ export function AuthGate({
 
         <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'grid', gap: 12 }}>
           {!initialized && (
-            <div className="field">
-              <label>Owner Name (optional)</label>
-              <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Channel Owner"
-              />
-            </div>
+            <>
+              <div className="field">
+                <label>Provisioning Token (OWNER_BOOTSTRAP_SECRET)</label>
+                <input
+                  type="password"
+                  required
+                  value={bootstrapToken}
+                  onChange={(e) => setBootstrapToken(e.target.value)}
+                  placeholder="Server provisioning token"
+                />
+              </div>
+              <div className="field">
+                <label>Owner Name (optional)</label>
+                <input
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Channel Owner"
+                />
+              </div>
+            </>
           )}
           <div className="field">
             <label>Email</label>

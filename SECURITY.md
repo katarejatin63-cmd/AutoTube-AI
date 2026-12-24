@@ -1,18 +1,18 @@
 # SECURITY.md — Permission Model & Security Implementation
 
 ## Core Principles
-1. **Least Privilege & Separated Credentials:**
-   - **Owner Session Tokens:** Random 256-bit secrets (`crypto.randomBytes(32)`), persisted only as SHA-256 hashes in `sessions` with expiration (`expires_at`) and revocation (`revoked_at`).
-   - **Worker Auth (`X-Worker-Token`):** Scoped solely to `/api/v1/workers/*`, verified via `crypto.timingSafeEqual`. Workers cannot modify channels, read OAuth tokens, or mutate tasks they do not lease (`LEASE_OWNERSHIP_MISMATCH`).
-   - **Scheduler Auth (`X-Scheduler-Token`):** Dedicated secret (`SCHEDULER_SHARED_SECRET`, `>= 32` chars in production) isolated from owner and worker routes.
-2. **Atomic One-Time Owner Bootstrap:**
-   - `bootstrapOwnerIfEmpty` uses `pg_advisory_xact_lock` (PostgreSQL) or `BEGIN IMMEDIATE` write locking (SQLite) so simultaneous bootstrap requests cannot create multiple owners or bypass initialization checks.
-3. **Production Database & Secret Safety:**
-   - Production startup aborts if `STORAGE_DRIVER !== 'postgres'`, `DATABASE_URL` is invalid, `TOKEN_ENCRYPTION_KEY` is not 64 hex chars, `WORKER_SHARED_SECRET < 32` chars, `SCHEDULER_SHARED_SECRET < 32` chars, or `ALLOWED_ORIGINS` contains `*`.
-   - OAuth refresh tokens (Phase 2+) are encrypted server-side via AES-256-GCM (`encryptSecret`/`decryptSecret`).
-   - Structured logs (`StructuredLogger`) recursively redact passwords, tokens, bearer strings, API keys, and DB credentials (`redactSensitiveData`).
-   - Verified zero server secret identifiers embedded in `apps/desktop/dist` production bundle.
-4. **Electron Hardening:**
-   - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, blocked external `will-navigate`/`setWindowOpenHandler`, Windows DPAPI `safeStorage` token persistence, and explicit path-traversal checks on storage adapters.
-5. **Untrusted Content Boundary:**
-   - External websites, GitHub `SKILL.md` repos, research documents, and LLM outputs are untrusted data; skills run `declarative_only` until verified sandbox isolation exists.
+1. **Controlled First-Owner Provisioning & Session Protection:**
+   - `POST /api/v1/auth/bootstrap` requires `X-Bootstrap-Token` matching `OWNER_BOOTSTRAP_SECRET` (`>= 32` chars mandatory in production) verified via `crypto.timingSafeEqual`, plus atomic DB locking (`pg_advisory_xact_lock` / `BEGIN IMMEDIATE`). Once the single V1 owner exists, bootstrap is permanently locked (`409 OWNER_ALREADY_EXISTS`).
+   - Owner session tokens are 256-bit random values persisted only as SHA-256 hashes in `sessions` with expiration (`expires_at`) and revocation (`revoked_at`). Owner identity is always derived server-side from the validated session, never from request parameters.
+2. **Separated Machine Credentials:**
+   - Worker routes (`/api/v1/workers/*`) require `X-Worker-Token` (`WORKER_SHARED_SECRET`) and enforce task lease ownership (`403 LEASE_OWNERSHIP_MISMATCH`).
+   - Scheduler routes (`/api/v1/scheduler/*`) require `X-Scheduler-Token` (`SCHEDULER_SHARED_SECRET`).
+3. **Google OAuth 2.0 & Token Vault Security:**
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` reside exclusively in Cloud API environment variables—never in Electron or React.
+   - OAuth `state` is 256-bit cryptographically random, stored as SHA-256 hash in `oauth_states` with 10-minute expiration, and atomically marked `consumed_at` on first callback to prevent replay attacks.
+   - Refresh and access tokens are encrypted via AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) inside `youtube_channels.oauth_tokens_encrypted` and are never returned to the desktop UI.
+   - Electron `shell.openExternal` (`desktop:open-external-oauth`) restricts URLs strictly to `https://accounts.google.com`.
+4. **Log & Error Redaction:**
+   - `StructuredLogger` and `redactSensitiveData` strip passwords, bearer tokens, DB credentials, Google access tokens (`ya29.*`), Google refresh tokens (`1//*`), and authorization codes (`4/*`).
+5. **Production Database Safety:**
+   - SQLite (`node:sqlite`) is strictly prohibited outside explicit `NODE_ENV=development` or `NODE_ENV=test`.

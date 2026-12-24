@@ -5,6 +5,7 @@ export interface DesktopApiRequestArgs {
   path: string;
   body?: unknown;
   includeAuth?: boolean;
+  headers?: Record<string, string>;
 }
 
 export interface DesktopApiResponse {
@@ -19,6 +20,8 @@ contextBridge.exposeInMainWorld('autotubeDesktop', {
   getToken: () => ipcRenderer.invoke('desktop:get-token'),
   setToken: (token: string | null) => ipcRenderer.invoke('desktop:set-token', token),
   getRuntimeInfo: () => ipcRenderer.invoke('desktop:get-runtime-info'),
+  openExternalOAuth: (url: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('desktop:open-external-oauth', url),
   apiRequest: (args: DesktopApiRequestArgs): Promise<DesktopApiResponse> =>
     ipcRenderer.invoke('desktop:api-request', args)
 });

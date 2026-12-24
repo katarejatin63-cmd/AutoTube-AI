@@ -121,7 +121,7 @@ export function createChannelsRouter(repo: StorageRepository, logger: Structured
         res.status(404).json({ error: 'NOT_FOUND', message: 'Channel not found' });
         return;
       }
-      if (existing.publishingMode === 'autopilot' && existing.connectionStatus !== 'connected') {
+      if (existing.publishingMode === 'autopilot' && existing.connectionStatus !== 'CONNECTED') {
         res.status(409).json({
           error: 'CHANNEL_NOT_AUTHORIZED',
           message: 'Autopilot cannot activate until YouTube OAuth channel authorization is connected (Phase 2).'

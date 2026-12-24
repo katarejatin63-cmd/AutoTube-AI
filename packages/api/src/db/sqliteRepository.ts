@@ -9,8 +9,10 @@ import {
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelRecord,
+  type ConnectionStatus,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type RefreshTokenStatus,
   type SecurityEventRecord,
   type StorageAssetCategory,
   type TaskEventRecord,
@@ -29,10 +31,13 @@ import {
   mapTaskRow,
   mapUserSummary,
   mapWorkerRow,
+  parseJsonColumn,
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
 import type {
   BootstrapResult,
+  ChannelOAuthSecretRow,
+  ConsumedOAuthState,
   CreateTaskResult,
   LeaseMutationResult,
   StorageHealth,
@@ -76,10 +81,42 @@ CREATE TABLE IF NOT EXISTS youtube_channels (
   niche TEXT NOT NULL,
   language TEXT NOT NULL DEFAULT 'English',
   configuration_json TEXT NOT NULL DEFAULT '{}',
-  connection_status TEXT NOT NULL DEFAULT 'disconnected',
+  connection_status TEXT NOT NULL DEFAULT 'DISCONNECTED',
   oauth_tokens_encrypted TEXT,
+  oauth_provider TEXT NOT NULL DEFAULT 'google',
+  verified_channel_title TEXT,
+  verified_channel_handle TEXT,
+  verified_channel_thumbnail_url TEXT,
+  verified_subscriber_count INTEGER,
+  granted_scopes_json TEXT NOT NULL DEFAULT '[]',
+  access_token_expires_at TEXT,
+  refresh_token_status TEXT NOT NULL DEFAULT 'missing',
+  last_verified_at TEXT,
+  revoked_at TEXT,
+  oauth_error_message TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  id TEXT PRIMARY KEY,
+  state_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_profile_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  requested_scopes_json TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_quota_usage (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  units INTEGER NOT NULL,
+  channel_profile_id TEXT REFERENCES youtube_channels(id) ON DELETE SET NULL,
+  http_status INTEGER,
+  recorded_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS automation_settings (
@@ -212,6 +249,27 @@ export class SqliteDevRepository implements StorageRepository {
     }
     if (!existingNames.has('timeout_sec')) {
       this.db.exec(`ALTER TABLE tasks ADD COLUMN timeout_sec INTEGER NOT NULL DEFAULT 1800`);
+    }
+
+    const chCols = this.db.prepare(`PRAGMA table_info(youtube_channels)`).all() as Array<{ name: string }>;
+    const existingChCols = new Set(chCols.map((c) => c.name));
+    const channelMigrations: Array<[string, string]> = [
+      ['oauth_provider', `TEXT NOT NULL DEFAULT 'google'`],
+      ['verified_channel_title', `TEXT`],
+      ['verified_channel_handle', `TEXT`],
+      ['verified_channel_thumbnail_url', `TEXT`],
+      ['verified_subscriber_count', `INTEGER`],
+      ['granted_scopes_json', `TEXT NOT NULL DEFAULT '[]'`],
+      ['access_token_expires_at', `TEXT`],
+      ['refresh_token_status', `TEXT NOT NULL DEFAULT 'missing'`],
+      ['last_verified_at', `TEXT`],
+      ['revoked_at', `TEXT`],
+      ['oauth_error_message', `TEXT`]
+    ];
+    for (const [col, def] of channelMigrations) {
+      if (!existingChCols.has(col)) {
+        this.db.exec(`ALTER TABLE youtube_channels ADD COLUMN ${col} ${def}`);
+      }
     }
   }
 
@@ -391,7 +449,7 @@ export class SqliteDevRepository implements StorageRepository {
       db.prepare(
         `INSERT INTO youtube_channels
          (id, user_id, channel_name, channel_url, niche, language, configuration_json, connection_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'disconnected', ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'DISCONNECTED', ?, ?)`
       ).run(
         channelUuid,
         userId,
@@ -490,6 +548,252 @@ export class SqliteDevRepository implements StorageRepository {
       .prepare(`UPDATE automation_settings SET active = ?, paused_reason = ?, updated_at = ? WHERE channel_id = ?`)
       .run(active ? 1 : 0, reason, new Date().toISOString(), channelId);
     return this.getChannelById(userId, channelId);
+  }
+
+  async createOAuthState(input: {
+    stateHash: string;
+    userId: string;
+    channelProfileId: string;
+    requestedScopes: string[];
+    expiresAt: string;
+  }): Promise<void> {
+    this.getDb()
+      .prepare(
+        `INSERT INTO oauth_states (id, state_hash, user_id, channel_profile_id, requested_scopes_json, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        input.stateHash,
+        input.userId,
+        input.channelProfileId,
+        JSON.stringify(input.requestedScopes),
+        input.expiresAt,
+        new Date().toISOString()
+      );
+  }
+
+  async consumeValidOAuthState(stateHash: string, nowIso: string): Promise<ConsumedOAuthState | null> {
+    const db = this.getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db
+        .prepare(`SELECT * FROM oauth_states WHERE state_hash = ? AND consumed_at IS NULL AND expires_at > ?`)
+        .get(stateHash, nowIso) as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('ROLLBACK');
+        return null;
+      }
+      db.prepare(`UPDATE oauth_states SET consumed_at = ? WHERE id = ?`).run(nowIso, String(row.id));
+      db.exec('COMMIT');
+      return {
+        userId: String(row.user_id),
+        channelProfileId: String(row.channel_profile_id),
+        requestedScopes: parseJsonColumn<string[]>(row.requested_scopes_json, [])
+      };
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  async getChannelWithSecrets(userId: string, channelProfileId: string): Promise<ChannelOAuthSecretRow | null> {
+    const row = this.getDb()
+      .prepare(
+        `SELECT c.*, a.publishing_mode, a.active, a.paused_reason
+         FROM youtube_channels c
+         LEFT JOIN automation_settings a ON a.channel_id = c.id
+         WHERE c.user_id = ? AND c.id = ?`
+      )
+      .get(userId, channelProfileId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      channel: mapChannelRow(row),
+      oauthTokensEncrypted: row.oauth_tokens_encrypted ? String(row.oauth_tokens_encrypted) : null
+    };
+  }
+
+  async setChannelOAuthPending(userId: string, channelProfileId: string): Promise<ChannelRecord | null> {
+    const res = this.getDb()
+      .prepare(
+        `UPDATE youtube_channels
+         SET connection_status = 'AUTHORIZATION_PENDING', oauth_error_message = NULL, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(new Date().toISOString(), channelProfileId, userId);
+    if (Number(res.changes) === 0) return null;
+    return this.getChannelById(userId, channelProfileId);
+  }
+
+  async saveVerifiedYoutubeConnection(input: {
+    userId: string;
+    channelProfileId: string;
+    youtubeChannelId: string;
+    verifiedTitle: string;
+    verifiedHandle: string | null;
+    verifiedThumbnailUrl: string | null;
+    verifiedSubscriberCount: number | null;
+    grantedScopes: string[];
+    oauthTokensEncrypted: string;
+    accessTokenExpiresAt: string | null;
+    refreshTokenStatus: RefreshTokenStatus;
+    lastVerifiedAt: string;
+  }): Promise<ChannelRecord> {
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_channels
+         SET channel_id = ?,
+             verified_channel_title = ?,
+             verified_channel_handle = ?,
+             verified_channel_thumbnail_url = ?,
+             verified_subscriber_count = ?,
+             granted_scopes_json = ?,
+             oauth_tokens_encrypted = ?,
+             access_token_expires_at = ?,
+             refresh_token_status = ?,
+             last_verified_at = ?,
+             connection_status = 'CONNECTED',
+             revoked_at = NULL,
+             oauth_error_message = NULL,
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        input.youtubeChannelId,
+        input.verifiedTitle,
+        input.verifiedHandle,
+        input.verifiedThumbnailUrl,
+        input.verifiedSubscriberCount,
+        JSON.stringify(input.grantedScopes),
+        input.oauthTokensEncrypted,
+        input.accessTokenExpiresAt,
+        input.refreshTokenStatus,
+        input.lastVerifiedAt,
+        new Date().toISOString(),
+        input.channelProfileId,
+        input.userId
+      );
+    const updated = await this.getChannelById(input.userId, input.channelProfileId);
+    if (!updated) throw new Error('Channel profile disappeared during OAuth persistence');
+    return updated;
+  }
+
+  async updateChannelOAuthState(
+    userId: string,
+    channelProfileId: string,
+    input: {
+      connectionStatus: ConnectionStatus;
+      refreshTokenStatus?: RefreshTokenStatus;
+      oauthTokensEncrypted?: string | null;
+      accessTokenExpiresAt?: string | null;
+      lastVerifiedAt?: string | null;
+      oauthErrorMessage?: string | null;
+      revokedAt?: string | null;
+    }
+  ): Promise<ChannelRecord | null> {
+    const existing = await this.getChannelById(userId, channelProfileId);
+    if (!existing) return null;
+    const hasEnc = input.oauthTokensEncrypted !== undefined ? 1 : 0;
+    const hasExp = input.accessTokenExpiresAt !== undefined ? 1 : 0;
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_channels
+         SET connection_status = ?,
+             refresh_token_status = COALESCE(?, refresh_token_status),
+             oauth_tokens_encrypted = CASE WHEN ? = 1 THEN ? ELSE oauth_tokens_encrypted END,
+             access_token_expires_at = CASE WHEN ? = 1 THEN ? ELSE access_token_expires_at END,
+             last_verified_at = COALESCE(?, last_verified_at),
+             oauth_error_message = ?,
+             revoked_at = COALESCE(?, revoked_at),
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        input.connectionStatus,
+        input.refreshTokenStatus ?? null,
+        hasEnc,
+        input.oauthTokensEncrypted ?? null,
+        hasExp,
+        input.accessTokenExpiresAt ?? null,
+        input.lastVerifiedAt ?? null,
+        input.oauthErrorMessage ?? null,
+        input.revokedAt ?? null,
+        new Date().toISOString(),
+        channelProfileId,
+        userId
+      );
+    return this.getChannelById(userId, channelProfileId);
+  }
+
+  async disconnectYoutubeChannel(
+    userId: string,
+    channelProfileId: string,
+    revokedAtIso: string
+  ): Promise<ChannelRecord | null> {
+    const existing = await this.getChannelById(userId, channelProfileId);
+    if (!existing) return null;
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        `UPDATE youtube_channels
+         SET channel_id = NULL,
+             verified_channel_title = NULL,
+             verified_channel_handle = NULL,
+             verified_channel_thumbnail_url = NULL,
+             verified_subscriber_count = NULL,
+             granted_scopes_json = '[]',
+             oauth_tokens_encrypted = NULL,
+             access_token_expires_at = NULL,
+             refresh_token_status = 'missing',
+             connection_status = 'DISCONNECTED',
+             revoked_at = ?,
+             oauth_error_message = NULL,
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      ).run(revokedAtIso, now, channelProfileId, userId);
+      db.prepare(
+        `UPDATE automation_settings
+         SET active = 0, paused_reason = 'YouTube account disconnected', updated_at = ?
+         WHERE channel_id = ?`
+      ).run(now, channelProfileId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getChannelById(userId, channelProfileId);
+  }
+
+  async recordApiQuotaUsage(input: {
+    provider: string;
+    operation: string;
+    units: number;
+    channelProfileId?: string | null;
+    httpStatus?: number | null;
+  }): Promise<void> {
+    this.getDb()
+      .prepare(
+        `INSERT INTO api_quota_usage (id, provider, operation, units, channel_profile_id, http_status, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        input.provider,
+        input.operation,
+        input.units,
+        input.channelProfileId ?? null,
+        input.httpStatus ?? null,
+        new Date().toISOString()
+      );
+  }
+
+  async getDailyApiQuotaUsed(provider: string, sinceIso: string): Promise<number> {
+    const row = this.getDb()
+      .prepare(`SELECT COALESCE(SUM(units), 0) AS total FROM api_quota_usage WHERE provider = ? AND recorded_at >= ?`)
+      .get(provider, sinceIso) as { total: number };
+    return Number(row?.total ?? 0);
   }
 
   async listTasksByUser(userId: string, stateFilter?: TaskState): Promise<TaskRecord[]> {

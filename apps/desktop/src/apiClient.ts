@@ -57,10 +57,17 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
-  includeAuth = true
+  includeAuth = true,
+  extraHeaders?: Record<string, string>
 ): Promise<T> {
   if (window.autotubeDesktop) {
-    const resp = await window.autotubeDesktop.apiRequest({ method, path, body, includeAuth });
+    const resp = await window.autotubeDesktop.apiRequest({
+      method,
+      path,
+      body,
+      includeAuth,
+      headers: extraHeaders
+    });
     if (!resp.ok) {
       const errObj = (resp.data ?? {}) as { error?: string; message?: string };
       throw new ApiClientError(
@@ -74,7 +81,10 @@ async function request<T>(
 
   const base = await getApiBaseUrl();
   const token = localStorage.getItem(BROWSER_TOKEN_KEY);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(extraHeaders ?? {})
+  };
   if (includeAuth && token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -94,6 +104,26 @@ async function request<T>(
     );
   }
   return data as T;
+}
+
+export interface YoutubeOAuthConfigStatus {
+  configured: boolean;
+  redirectUri: string | null;
+  requiredScopes: string[];
+  testingMode: boolean;
+  quota: {
+    provider: string;
+    dailyUnitsUsed: number;
+    dailyUnitsLimit: number;
+  };
+}
+
+export async function openExternalOAuthUrl(url: string): Promise<void> {
+  if (window.autotubeDesktop) {
+    await window.autotubeDesktop.openExternalOAuth(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export const apiClient = {
@@ -120,12 +150,18 @@ export const apiClient = {
       '/api/v1/auth/status'
     ),
 
-  bootstrapOwner: async (payload: { email: string; password: string; displayName?: string }) => {
+  bootstrapOwner: async (payload: {
+    email: string;
+    password: string;
+    displayName?: string;
+    bootstrapToken: string;
+  }) => {
     const res = await request<{ token: string; expiresAt: string; user: UserSummary }>(
       'POST',
       '/api/v1/auth/bootstrap',
-      payload,
-      false
+      { email: payload.email, password: payload.password, displayName: payload.displayName },
+      false,
+      { 'X-Bootstrap-Token': payload.bootstrapToken }
     );
     await saveSessionToken(res.token);
     return res;
@@ -179,5 +215,28 @@ export const apiClient = {
     request<{
       shieldStatus: Record<string, string>;
       events: SecurityEventRecord[];
-    }>('GET', `/api/v1/shield/events?limit=${limit}`)
+    }>('GET', `/api/v1/shield/events?limit=${limit}`),
+
+  getYoutubeOAuthConfigStatus: () =>
+    request<YoutubeOAuthConfigStatus>('GET', '/api/v1/youtube/oauth/config-status'),
+
+  startYoutubeOAuth: (channelProfileId: string, forceConsent = false) =>
+    request<{ authorizationUrl: string; expiresAt: string }>('POST', '/api/v1/youtube/oauth/start', {
+      channelProfileId,
+      forceConsent
+    }),
+
+  verifyYoutubeChannel: (channelProfileId: string, forceRefresh = false) =>
+    request<{
+      channel: ChannelRecord;
+      refreshedToken: boolean;
+      quota: YoutubeOAuthConfigStatus['quota'];
+    }>('POST', `/api/v1/youtube/channels/${channelProfileId}/verify`, { forceRefresh }),
+
+  disconnectYoutubeChannel: (channelProfileId: string) =>
+    request<{ channel: ChannelRecord; remoteRevoked: boolean }>(
+      'POST',
+      `/api/v1/youtube/channels/${channelProfileId}/disconnect`,
+      {}
+    )
 };

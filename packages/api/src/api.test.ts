@@ -20,6 +20,7 @@ function makeTestConfig(overrides: Partial<NodeJS.ProcessEnv> = {}) {
     STORAGE_DRIVER: 'sqlite',
     SQLITE_PATH: ':memory:',
     ALLOWED_ORIGINS: 'http://localhost:5173',
+    OWNER_BOOTSTRAP_SECRET: 'test-bootstrap-secret-32-chars-min',
     WORKER_SHARED_SECRET: 'test-worker-secret-32-chars-minimum',
     SCHEDULER_SHARED_SECRET: 'test-scheduler-secret-32-chars-min',
     TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
@@ -59,6 +60,17 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
         DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
         TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         WORKER_SHARED_SECRET: 'prod-worker-secret-at-least-32-characters',
+        SCHEDULER_SHARED_SECRET: 'prod-scheduler-secret-at-least-32-chars'
+      })
+    ).toThrow(/OWNER_BOOTSTRAP_SECRET/);
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        STORAGE_DRIVER: 'postgres',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+        TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        OWNER_BOOTSTRAP_SECRET: 'prod-bootstrap-secret-at-least-32-chars',
+        WORKER_SHARED_SECRET: 'prod-worker-secret-at-least-32-characters',
         SCHEDULER_SHARED_SECRET: 'prod-scheduler-secret-at-least-32-chars',
         ALLOWED_ORIGINS: '*'
       })
@@ -69,6 +81,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
       STORAGE_DRIVER: 'postgres',
       DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
       TOKEN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      OWNER_BOOTSTRAP_SECRET: 'prod-bootstrap-secret-at-least-32-chars',
       WORKER_SHARED_SECRET: 'prod-worker-secret-at-least-32-characters',
       SCHEDULER_SHARED_SECRET: 'prod-scheduler-secret-at-least-32-chars',
       ALLOWED_ORIGINS: 'https://control.autotube.example'
@@ -104,13 +117,22 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
     await repo.initialize();
     cleanups.push(() => repo.close());
 
-    const app = createApp({ config: makeTestConfig(), repo, logger });
+    const config = makeTestConfig();
+    const app = createApp({ config, repo, logger });
 
-    // Fire 5 simultaneous bootstrap attempts: strictly 1 succeeds (201), 4 conflict (409)
+    // Unauthorized visitor without provisioning token is blocked before owner exists
+    const hijackAttempt = await request(app)
+      .post('/api/v1/auth/bootstrap')
+      .send({ email: 'attacker@evil.local', password: 'StrongPassword#2026' });
+    expect(hijackAttempt.status).toBe(403);
+    expect(hijackAttempt.body.error).toBe('UNAUTHORIZED_BOOTSTRAP');
+
+    // Fire 5 simultaneous authorized bootstrap attempts: strictly 1 succeeds (201), 4 conflict (409)
     const raceResults = await Promise.all(
       Array.from({ length: 5 }, (_, idx) =>
         request(app)
           .post('/api/v1/auth/bootstrap')
+          .set('X-Bootstrap-Token', config.bootstrapSecret)
           .send({
             email: `owner${idx}@autotube.local`,
             password: 'StrongPassword#2026',
@@ -183,6 +205,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
 
     const boot = await request(app1)
       .post('/api/v1/auth/bootstrap')
+      .set('X-Bootstrap-Token', config.bootstrapSecret)
       .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
     const token = boot.body.token as string;
 
@@ -216,7 +239,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
     expect(fetched.status).toBe(200);
     expect(fetched.body.channel.channelName).toBe('Vigyan Cosmos Hindi');
     expect(fetched.body.channel.language).toBe('Hindi');
-    expect(fetched.body.channel.connectionStatus).toBe('disconnected');
+    expect(fetched.body.channel.connectionStatus).toBe('DISCONNECTED');
   });
 
   it('AT-26: AutoTube Shield blocks unauthorized access, CORS spoofing, bad worker/scheduler tokens, and rate limits', async () => {
@@ -229,6 +252,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
 
     const boot = await request(app)
       .post('/api/v1/auth/bootstrap')
+      .set('X-Bootstrap-Token', config.bootstrapSecret)
       .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
     expect(boot.status).toBe(201);
 
@@ -279,6 +303,7 @@ describe('AutoTube Cloud API & AutoTube Shield (Phase 1 & 1.1)', () => {
 
     const boot = await request(app)
       .post('/api/v1/auth/bootstrap')
+      .set('X-Bootstrap-Token', config.bootstrapSecret)
       .send({ email: 'owner@autotube.local', password: 'StrongPassword#2026' });
     const token = boot.body.token as string;
 

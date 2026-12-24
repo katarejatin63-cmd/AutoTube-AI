@@ -6,6 +6,7 @@ import type { StorageRepository } from '../db/types.js';
 import { generateOpaqueToken, hashPassword, hashToken, verifyPassword } from '../security/crypto.js';
 import type { StructuredLogger } from '../security/logger.js';
 import {
+  requireBootstrapAuth,
   requireOwnerAuth,
   safeRecordSecurityEvent,
   type AuthenticatedRequest
@@ -20,6 +21,7 @@ export function createAuthRouter(
 ): Router {
   const router = Router();
   const ownerAuth = requireOwnerAuth(repo, logger);
+  const bootstrapAuth = requireBootstrapAuth(config, repo, logger);
 
   router.get(
     '/status',
@@ -45,6 +47,7 @@ export function createAuthRouter(
   router.post(
     '/bootstrap',
     authLimiter,
+    bootstrapAuth,
     asyncRoute(async (req: AuthenticatedRequest, res) => {
       const payload = parseBody(BootstrapOwnerSchema, req.body, res);
       if (!payload) return;

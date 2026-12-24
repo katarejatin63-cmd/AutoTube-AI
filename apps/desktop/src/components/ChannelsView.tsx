@@ -1,7 +1,17 @@
-import { useState, type FormEvent } from 'react';
-import { Plus, Trash2, Edit3, AlertCircle } from 'lucide-react';
-import type { ChannelConfigInput, ChannelRecord, VideoFormat } from '@autotube/shared';
-import { apiClient } from '../apiClient';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Edit3,
+  ExternalLink,
+  Link2Off,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2
+} from 'lucide-react';
+import type { ChannelConfigInput, ChannelRecord, ConnectionStatus, VideoFormat } from '@autotube/shared';
+import { apiClient, openExternalOAuthUrl, type YoutubeOAuthConfigStatus } from '../apiClient';
 
 interface ChannelsViewProps {
   channels: ChannelRecord[];
@@ -36,6 +46,24 @@ function parseCsv(value: string): string[] {
     .filter(Boolean);
 }
 
+function statusBadgeClass(status: ConnectionStatus): string {
+  switch (status) {
+    case 'CONNECTED':
+      return 'ok';
+    case 'AUTHORIZATION_PENDING':
+    case 'TOKEN_REFRESH_REQUIRED':
+      return 'accent';
+    case 'REAUTHORIZATION_REQUIRED':
+    case 'PERMISSION_DENIED':
+    case 'PROVIDER_UNAVAILABLE':
+    case 'ERROR':
+      return 'err';
+    case 'DISCONNECTED':
+    default:
+      return 'warn';
+  }
+}
+
 export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(channels.length === 0);
@@ -44,7 +72,34 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
   const [restrictionsText, setRestrictionsText] = useState(DEFAULT_FORM.contentRestrictions.join(', '));
   const [avoidText, setAvoidText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [oauthBusyId, setOauthBusyId] = useState<string | null>(null);
+  const [oauthStatus, setOauthStatus] = useState<YoutubeOAuthConfigStatus | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const loadOAuthConfigStatus = useCallback(async () => {
+    try {
+      const cfg = await apiClient.getYoutubeOAuthConfigStatus();
+      setOauthStatus(cfg);
+    } catch {
+      setOauthStatus(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOAuthConfigStatus();
+  }, [loadOAuthConfigStatus]);
+
+  const hasPendingAuth = channels.some((c) => c.connectionStatus === 'AUTHORIZATION_PENDING');
+
+  useEffect(() => {
+    if (!hasPendingAuth) return;
+    const timer = setInterval(() => {
+      void onRefresh();
+      void loadOAuthConfigStatus();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [hasPendingAuth, onRefresh, loadOAuthConfigStatus]);
 
   function startNew() {
     setEditingId(null);
@@ -129,23 +184,125 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
     }
   }
 
+  async function handleConnectYoutube(ch: ChannelRecord) {
+    setOauthBusyId(ch.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const forceConsent =
+        ch.connectionStatus === 'REAUTHORIZATION_REQUIRED' ||
+        ch.connectionStatus === 'PERMISSION_DENIED' ||
+        ch.refreshTokenStatus !== 'valid';
+      const res = await apiClient.startYoutubeOAuth(ch.id, forceConsent);
+      await openExternalOAuthUrl(res.authorizationUrl);
+      setNotice(
+        `Opened Google authorization in your browser for "${ch.channelName}". Complete consent there and click Refresh Status once redirected.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start Google OAuth flow');
+    } finally {
+      setOauthBusyId(null);
+    }
+  }
+
+  async function handleVerifyYoutube(ch: ChannelRecord) {
+    setOauthBusyId(ch.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiClient.verifyYoutubeChannel(ch.id, false);
+      setNotice(
+        `Verified channel "${res.channel.verifiedChannelTitle ?? res.channel.channelName}" (${res.channel.channelId})${
+          res.refreshedToken ? ' after refreshing access token.' : '.'
+        }`
+      );
+      await onRefresh();
+      await loadOAuthConfigStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Channel verification failed');
+      await onRefresh();
+    } finally {
+      setOauthBusyId(null);
+    }
+  }
+
+  async function handleDisconnectYoutube(ch: ChannelRecord) {
+    setOauthBusyId(ch.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiClient.disconnectYoutubeChannel(ch.id);
+      setNotice(
+        `Disconnected "${ch.channelName}". Local encrypted tokens cleared and automation paused (Google remote revocation: ${
+          res.remoteRevoked ? 'confirmed' : 'local-only fallback'
+        }).`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Disconnect failed');
+    } finally {
+      setOauthBusyId(null);
+    }
+  }
+
   return (
     <div>
-      <div className="alert info" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <AlertCircle size={16} />
-        <span>
-          <strong>YouTube OAuth Status (Phase 2):</strong> Channel profiles are persisted in the Cloud API database. Live Google OAuth channel authorization activates in Phase 2.
-        </span>
-      </div>
+      {oauthStatus && !oauthStatus.configured && (
+        <div className="alert err" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <AlertCircle size={16} />
+          <span>
+            <strong>Google OAuth Status — REQUIRES AUTHORIZATION / SERVER CONFIG:</strong> Set{' '}
+            <code className="mono">GOOGLE_CLIENT_ID</code>, <code className="mono">GOOGLE_CLIENT_SECRET</code>, and{' '}
+            <code className="mono">GOOGLE_REDIRECT_URI</code> on the Cloud API server to connect a live YouTube account.
+          </span>
+        </div>
+      )}
+
+      {oauthStatus?.configured && oauthStatus.testingMode && (
+        <div className="alert info" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <AlertCircle size={16} />
+          <span>
+            <strong>Google OAuth Testing Mode Active:</strong> Refresh tokens issued in Testing mode expire after 7 days; only listed test users can authorize. AutoTube AI handles reauthorization gracefully when tokens expire.
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="alert info" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <CheckCircle2 size={16} />
+          <span>{notice}</span>
+        </div>
+      )}
 
       {error && <div className="alert err">{error}</div>}
 
       <div className="card">
         <div className="card-header">
-          <h3 className="card-title">Configured YouTube Channels ({channels.length})</h3>
-          <button type="button" className="btn primary" onClick={startNew}>
-            <Plus size={14} /> Add Channel Profile
-          </button>
+          <div>
+            <h3 className="card-title">Connected YouTube Channels ({channels.length})</h3>
+            {oauthStatus && (
+              <div className="muted mono" style={{ fontSize: 11, marginTop: 4 }}>
+                Required Scope: {oauthStatus.requiredScopes.join(', ')} • YouTube API Daily Quota:{' '}
+                {oauthStatus.quota.dailyUnitsUsed} / {oauthStatus.quota.dailyUnitsLimit} units
+              </div>
+            )}
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                void onRefresh();
+                void loadOAuthConfigStatus();
+              }}
+            >
+              <RefreshCw size={14} /> Refresh Status
+            </button>
+            <button type="button" className="btn primary" onClick={startNew}>
+              <Plus size={14} /> Add Channel Profile
+            </button>
+          </div>
         </div>
 
         {channels.length === 0 ? (
@@ -155,48 +312,120 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
             <table>
               <thead>
                 <tr>
-                  <th>Channel</th>
-                  <th>Niche & Language</th>
-                  <th>Format & Duration</th>
+                  <th>Profile & Strategy</th>
+                  <th>Authoritative YouTube Identity</th>
+                  <th>Connection & Token Health</th>
                   <th>Mode</th>
-                  <th>OAuth Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {channels.map((ch) => (
-                  <tr key={ch.id}>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{ch.channelName}</div>
-                      <div className="muted" style={{ fontSize: 12 }}>{ch.targetAudience} ({ch.audienceLevel})</div>
-                    </td>
-                    <td>
-                      <div>{ch.niche}</div>
-                      <div className="muted" style={{ fontSize: 12 }}>{ch.language} • {ch.publishingFrequency}</div>
-                    </td>
-                    <td className="mono">
-                      {ch.videoFormats.join(', ')} • {Math.round(ch.preferredDurationSec / 60)}m
-                    </td>
-                    <td>
-                      <span className="badge accent">{ch.publishingMode}</span>
-                    </td>
-                    <td>
-                      <span className={`badge ${ch.connectionStatus === 'connected' ? 'ok' : 'warn'}`}>
-                        {ch.connectionStatus}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button type="button" className="btn" onClick={() => startEdit(ch)}>
-                          <Edit3 size={13} /> Edit
-                        </button>
-                        <button type="button" className="btn danger" onClick={() => void handleDelete(ch.id)}>
-                          <Trash2 size={13} /> Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {channels.map((ch) => {
+                  const isConnected = ch.connectionStatus === 'CONNECTED';
+                  const hasTokens =
+                    isConnected ||
+                    ch.connectionStatus === 'TOKEN_REFRESH_REQUIRED' ||
+                    ch.connectionStatus === 'PROVIDER_UNAVAILABLE';
+                  const isBusy = oauthBusyId === ch.id;
+
+                  return (
+                    <tr key={ch.id}>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{ch.channelName}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {ch.niche} • {ch.language} • {ch.videoFormats.join(', ')}
+                        </div>
+                      </td>
+                      <td>
+                        {ch.channelId ? (
+                          <div>
+                            <div style={{ fontWeight: 600 }}>{ch.verifiedChannelTitle ?? ch.channelName}</div>
+                            <div className="mono muted" style={{ fontSize: 11 }}>
+                              ID: {ch.channelId}
+                              {ch.verifiedChannelHandle ? ` (${ch.verifiedChannelHandle})` : ''}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="muted">Not verified via YouTube API</span>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div>
+                            <span className={`badge ${statusBadgeClass(ch.connectionStatus)}`}>
+                              {ch.connectionStatus}
+                            </span>{' '}
+                            <span className="badge mono">refresh:{ch.refreshTokenStatus}</span>
+                          </div>
+                          {ch.grantedScopes.length > 0 && (
+                            <div className="mono muted" style={{ fontSize: 11 }}>
+                              Scopes: {ch.grantedScopes.join(', ')}
+                            </div>
+                          )}
+                          {ch.lastVerifiedAt && (
+                            <div className="mono muted" style={{ fontSize: 11 }}>
+                              Verified: {new Date(ch.lastVerifiedAt).toLocaleString()}
+                            </div>
+                          )}
+                          {ch.oauthErrorMessage && (
+                            <div style={{ color: '#f87171', fontSize: 11 }}>{ch.oauthErrorMessage}</div>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="badge accent">{ch.publishingMode}</span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          {!isConnected && (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              disabled={isBusy || !oauthStatus?.configured}
+                              title={
+                                oauthStatus?.configured
+                                  ? 'Open Google OAuth authorization in browser'
+                                  : 'Configure GOOGLE_CLIENT_ID / SECRET / REDIRECT_URI on server first'
+                              }
+                              onClick={() => void handleConnectYoutube(ch)}
+                            >
+                              <ExternalLink size={13} />{' '}
+                              {ch.connectionStatus === 'REAUTHORIZATION_REQUIRED'
+                                ? 'Reauthorize'
+                                : 'Connect YouTube'}
+                            </button>
+                          )}
+                          {hasTokens && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={isBusy}
+                              onClick={() => void handleVerifyYoutube(ch)}
+                            >
+                              <ShieldCheck size={13} /> Verify
+                            </button>
+                          )}
+                          {(hasTokens || ch.channelId) && (
+                            <button
+                              type="button"
+                              className="btn danger"
+                              disabled={isBusy}
+                              onClick={() => void handleDisconnectYoutube(ch)}
+                            >
+                              <Link2Off size={13} /> Disconnect
+                            </button>
+                          )}
+                          <button type="button" className="btn" onClick={() => startEdit(ch)}>
+                            <Edit3 size={13} /> Edit
+                          </button>
+                          <button type="button" className="btn danger" onClick={() => void handleDelete(ch.id)}>
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -223,7 +452,7 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                 />
               </div>
               <div className="field">
-                <label>Channel URL (optional)</label>
+                <label>Channel URL (reference only — OAuth verifies ID)</label>
                 <input
                   value={form.channelUrl}
                   onChange={(e) => setForm({ ...form, channelUrl: e.target.value })}
@@ -318,7 +547,7 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                   }
                 >
                   <option value="approval">Approval Mode (Default)</option>
-                  <option value="autopilot">Autopilot Mode (Requires OAuth in Phase 2)</option>
+                  <option value="autopilot">Autopilot Mode (Requires CONNECTED OAuth)</option>
                 </select>
               </div>
             </div>

@@ -3,6 +3,7 @@ import type {
   ChannelRecord,
   ConnectionStatus,
   PublishingMode,
+  RefreshTokenStatus,
   SecurityEventRecord,
   StorageAssetCategory,
   TaskEventRecord,
@@ -79,6 +80,31 @@ export function mapUserSummary(row: Record<string, unknown>): UserSummary {
   };
 }
 
+function normalizeConnectionStatus(raw: unknown): ConnectionStatus {
+  const s = typeof raw === 'string' ? raw.toUpperCase() : 'DISCONNECTED';
+  switch (s) {
+    case 'AUTHORIZATION_PENDING':
+    case 'PENDING_AUTHORIZATION':
+      return 'AUTHORIZATION_PENDING';
+    case 'CONNECTED':
+      return 'CONNECTED';
+    case 'TOKEN_REFRESH_REQUIRED':
+      return 'TOKEN_REFRESH_REQUIRED';
+    case 'REAUTHORIZATION_REQUIRED':
+    case 'REVOKED':
+      return 'REAUTHORIZATION_REQUIRED';
+    case 'PERMISSION_DENIED':
+      return 'PERMISSION_DENIED';
+    case 'PROVIDER_UNAVAILABLE':
+      return 'PROVIDER_UNAVAILABLE';
+    case 'ERROR':
+      return 'ERROR';
+    case 'DISCONNECTED':
+    default:
+      return 'DISCONNECTED';
+  }
+}
+
 export function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
   const cfg = parseJsonColumn<Partial<ChannelStoredConfig>>(row.configuration_json, {});
   return {
@@ -102,7 +128,22 @@ export function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
     preferredTimes: Array.isArray(cfg.preferredTimes) ? cfg.preferredTimes : ['18:00 IST'],
     contentRestrictions: Array.isArray(cfg.contentRestrictions) ? cfg.contentRestrictions : [],
     topicsToAvoid: Array.isArray(cfg.topicsToAvoid) ? cfg.topicsToAvoid : [],
-    connectionStatus: (row.connection_status as ConnectionStatus) ?? 'disconnected',
+    connectionStatus: normalizeConnectionStatus(row.connection_status),
+    verifiedChannelTitle: row.verified_channel_title ? String(row.verified_channel_title) : null,
+    verifiedChannelHandle: row.verified_channel_handle ? String(row.verified_channel_handle) : null,
+    verifiedChannelThumbnailUrl: row.verified_channel_thumbnail_url
+      ? String(row.verified_channel_thumbnail_url)
+      : null,
+    verifiedSubscriberCount:
+      row.verified_subscriber_count !== null && row.verified_subscriber_count !== undefined
+        ? Number(row.verified_subscriber_count)
+        : null,
+    grantedScopes: parseJsonColumn<string[]>(row.granted_scopes_json, []),
+    accessTokenExpiresAt: row.access_token_expires_at ? toIsoString(row.access_token_expires_at) : null,
+    refreshTokenStatus: (row.refresh_token_status as RefreshTokenStatus) ?? 'missing',
+    lastVerifiedAt: row.last_verified_at ? toIsoString(row.last_verified_at) : null,
+    revokedAt: row.revoked_at ? toIsoString(row.revoked_at) : null,
+    oauthErrorMessage: row.oauth_error_message ? String(row.oauth_error_message) : null,
     publishingMode: (row.publishing_mode as PublishingMode) ?? 'approval',
     automationActive: Boolean(row.active),
     pausedReason: row.paused_reason ? String(row.paused_reason) : null,
@@ -210,8 +251,8 @@ export const PHASE1_MODULE_STATUSES = [
   {
     module: 'YouTube OAuth & API v3',
     phase: 'Phase 2',
-    status: 'NOT STARTED' as const,
-    note: 'Requires Google OAuth client authorization in Phase 2.'
+    status: 'IMPLEMENTED' as const,
+    note: 'Server-side Google OAuth 2.0, AES-256-GCM token vault, channels.list identity & quota tracking (requires Google OAuth credentials).'
   },
   {
     module: 'Channel Brain & GitHub AI Skills',

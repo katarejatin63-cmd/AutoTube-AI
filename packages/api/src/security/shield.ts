@@ -171,6 +171,27 @@ export function requireSchedulerAuth(config: AppConfig, repo: StorageRepository,
   };
 }
 
+export function requireBootstrapAuth(config: AppConfig, repo: StorageRepository, logger: StructuredLogger) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    const bootstrapToken = req.header('x-bootstrap-token');
+    if (!bootstrapToken || !constantTimeEquals(bootstrapToken, config.bootstrapSecret)) {
+      await safeRecordSecurityEvent(repo, logger, {
+        eventType: 'UNAUTHORIZED_BOOTSTRAP_ATTEMPT',
+        severity: 'critical',
+        source: 'autotube_shield_bootstrap_auth',
+        ipAddress: getClientIp(req),
+        details: { path: req.path, correlationId: req.correlationId }
+      });
+      res.status(403).json({
+        error: 'UNAUTHORIZED_BOOTSTRAP',
+        message: 'Valid provisioning token (X-Bootstrap-Token) is required to initialize owner account'
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export async function safeRecordSecurityEvent(
   repo: StorageRepository,
   logger: StructuredLogger,

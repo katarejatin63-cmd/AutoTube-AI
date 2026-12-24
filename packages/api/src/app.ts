@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { redactString, type HealthStatusResponse } from '@autotube/shared';
 import type { AppConfig } from './config.js';
 import type { StorageRepository } from './db/types.js';
+import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { asyncRoute } from './routes/helpers.js';
@@ -11,6 +12,7 @@ import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { createWorkersRouter } from './routes/workers.js';
+import { createYoutubeRouter } from './routes/youtube.js';
 import { StructuredLogger } from './security/logger.js';
 import {
   attachCorrelationAndLogging,
@@ -33,9 +35,15 @@ export interface CreateAppOptions {
   config: AppConfig;
   repo: StorageRepository;
   logger?: StructuredLogger;
+  fetchImpl?: FetchLike;
 }
 
-export function createApp({ config, repo, logger = new StructuredLogger() }: CreateAppOptions): Express {
+export function createApp({
+  config,
+  repo,
+  logger = new StructuredLogger(),
+  fetchImpl
+}: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
   if (config.trustProxy !== false) {
@@ -73,6 +81,7 @@ export function createApp({ config, repo, logger = new StructuredLogger() }: Cre
         'Content-Type',
         'Authorization',
         'X-Correlation-Id',
+        'X-Bootstrap-Token',
         'X-Worker-Token',
         'X-Scheduler-Token'
       ]
@@ -99,8 +108,11 @@ export function createApp({ config, repo, logger = new StructuredLogger() }: Cre
     })
   );
 
+  const youtubeService = new GoogleYouTubeService(config, repo, logger, fetchImpl);
+
   app.use('/api/v1/auth', createAuthRouter(config, repo, logger, authLimiter));
   app.use('/api/v1/channels', createChannelsRouter(repo, logger));
+  app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));
   app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger));

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, net, safeStorage } from 'electron';
+import { app, BrowserWindow, ipcMain, net, safeStorage, shell } from 'electron';
 
 interface PersistedDesktopState {
   apiBaseUrl: string;
@@ -138,17 +138,33 @@ app.whenReady().then(() => {
     appVersion: app.getVersion()
   }));
 
+  ipcMain.handle('desktop:open-external-oauth', async (_event, rawUrl: string) => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'accounts.google.com') {
+      throw new Error('Only official https://accounts.google.com OAuth URLs may be opened externally');
+    }
+    await shell.openExternal(parsed.toString());
+    return { ok: true };
+  });
+
   ipcMain.handle(
     'desktop:api-request',
     async (
       _event,
-      args: { method: string; path: string; body?: unknown; includeAuth?: boolean }
+      args: {
+        method: string;
+        path: string;
+        body?: unknown;
+        includeAuth?: boolean;
+        headers?: Record<string, string>;
+      }
     ) => {
       const state = readDesktopState();
       const base = validateApiUrl(state.apiBaseUrl);
       const targetUrl = `${base}${args.path.startsWith('/') ? args.path : `/${args.path}`}`;
       const headers: Record<string, string> = {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        ...(args.headers ?? {})
       };
       if (args.includeAuth !== false) {
         const token = readStoredToken();

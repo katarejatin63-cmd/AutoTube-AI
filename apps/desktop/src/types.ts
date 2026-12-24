@@ -24,11 +24,13 @@ export interface DesktopBridge {
     chromeVersion: string;
     appVersion: string;
   }>;
+  openExternalOAuth: (url: string) => Promise<{ ok: boolean }>;
   apiRequest: (args: {
     method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     path: string;
     body?: unknown;
     includeAuth?: boolean;
+    headers?: Record<string, string>;
   }) => Promise<{ ok: boolean; status: number; data: unknown }>;
 }
 

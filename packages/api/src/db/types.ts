@@ -2,8 +2,10 @@ import type {
   ChannelConfigInput,
   ChannelConfigUpdate,
   ChannelRecord,
+  ConnectionStatus,
   CreateTaskInput,
   DashboardOverviewResponse,
+  RefreshTokenStatus,
   SecurityEventRecord,
   StorageAssetCategory,
   TaskEventRecord,
@@ -46,6 +48,17 @@ export type LeaseMutationResult =
   | { status: 'not_found' }
   | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
   | { status: 'invalid_state'; currentState: TaskState };
+
+export interface ConsumedOAuthState {
+  userId: string;
+  channelProfileId: string;
+  requestedScopes: string[];
+}
+
+export interface ChannelOAuthSecretRow {
+  channel: ChannelRecord;
+  oauthTokensEncrypted: string | null;
+}
 
 export interface StorageObjectRecord {
   id: string;
@@ -105,6 +118,53 @@ export interface StorageRepository {
     active: boolean,
     reason: string | null
   ): Promise<ChannelRecord | null>;
+
+  createOAuthState(input: {
+    stateHash: string;
+    userId: string;
+    channelProfileId: string;
+    requestedScopes: string[];
+    expiresAt: string;
+  }): Promise<void>;
+  consumeValidOAuthState(stateHash: string, nowIso: string): Promise<ConsumedOAuthState | null>;
+  getChannelWithSecrets(userId: string, channelProfileId: string): Promise<ChannelOAuthSecretRow | null>;
+  setChannelOAuthPending(userId: string, channelProfileId: string): Promise<ChannelRecord | null>;
+  saveVerifiedYoutubeConnection(input: {
+    userId: string;
+    channelProfileId: string;
+    youtubeChannelId: string;
+    verifiedTitle: string;
+    verifiedHandle: string | null;
+    verifiedThumbnailUrl: string | null;
+    verifiedSubscriberCount: number | null;
+    grantedScopes: string[];
+    oauthTokensEncrypted: string;
+    accessTokenExpiresAt: string | null;
+    refreshTokenStatus: RefreshTokenStatus;
+    lastVerifiedAt: string;
+  }): Promise<ChannelRecord>;
+  updateChannelOAuthState(
+    userId: string,
+    channelProfileId: string,
+    input: {
+      connectionStatus: ConnectionStatus;
+      refreshTokenStatus?: RefreshTokenStatus;
+      oauthTokensEncrypted?: string | null;
+      accessTokenExpiresAt?: string | null;
+      lastVerifiedAt?: string | null;
+      oauthErrorMessage?: string | null;
+      revokedAt?: string | null;
+    }
+  ): Promise<ChannelRecord | null>;
+  disconnectYoutubeChannel(userId: string, channelProfileId: string, revokedAtIso: string): Promise<ChannelRecord | null>;
+  recordApiQuotaUsage(input: {
+    provider: string;
+    operation: string;
+    units: number;
+    channelProfileId?: string | null;
+    httpStatus?: number | null;
+  }): Promise<void>;
+  getDailyApiQuotaUsed(provider: string, sinceIso: string): Promise<number>;
 
   listTasksByUser(userId: string, stateFilter?: TaskState): Promise<TaskRecord[]>;
   getTaskById(userId: string, taskId: string): Promise<TaskRecord | null>;

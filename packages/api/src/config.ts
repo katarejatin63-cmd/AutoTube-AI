@@ -11,6 +11,7 @@ export interface AppConfig {
   databaseUrl: string | undefined;
   sqlitePath: string;
   tokenEncryptionKey: string;
+  bootstrapSecret: string;
   workerSharedSecret: string;
   schedulerSharedSecret: string;
   allowedOrigins: string[];
@@ -20,6 +21,13 @@ export interface AppConfig {
   sessionTtlHours: number;
   maxDailyWorkerRuns: number;
   maxMonthlyWorkerRuns: number;
+  googleOAuth: {
+    clientId: string | null;
+    clientSecret: string | null;
+    redirectUri: string | null;
+    testingMode: boolean;
+  };
+  youtubeDailyQuotaLimit: number;
   githubDispatch: {
     owner: string | null;
     repo: string | null;
@@ -89,6 +97,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!env.TOKEN_ENCRYPTION_KEY || !/^[0-9a-fA-F]{64}$/.test(env.TOKEN_ENCRYPTION_KEY)) {
       throw new Error('Production requires a 64-hex-char TOKEN_ENCRYPTION_KEY');
     }
+    if (!env.OWNER_BOOTSTRAP_SECRET || env.OWNER_BOOTSTRAP_SECRET.length < 32) {
+      throw new Error('Production requires OWNER_BOOTSTRAP_SECRET of at least 32 characters');
+    }
     if (!env.WORKER_SHARED_SECRET || env.WORKER_SHARED_SECRET.length < 32) {
       throw new Error('Production requires WORKER_SHARED_SECRET of at least 32 characters');
     }
@@ -127,6 +138,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       env.TOKEN_ENCRYPTION_KEY && /^[0-9a-fA-F]{64}$/.test(env.TOKEN_ENCRYPTION_KEY)
         ? env.TOKEN_ENCRYPTION_KEY
         : crypto.randomBytes(32).toString('hex'),
+    bootstrapSecret:
+      env.OWNER_BOOTSTRAP_SECRET && env.OWNER_BOOTSTRAP_SECRET.length >= 16
+        ? env.OWNER_BOOTSTRAP_SECRET
+        : 'autotube-local-dev-bootstrap-secret-only',
     workerSharedSecret:
       env.WORKER_SHARED_SECRET && env.WORKER_SHARED_SECRET.length >= 16
         ? env.WORKER_SHARED_SECRET
@@ -142,6 +157,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlHours: parsePositiveInt(env.SESSION_TTL_HOURS, 168),
     maxDailyWorkerRuns: parsePositiveInt(env.MAX_DAILY_WORKER_RUNS, 12),
     maxMonthlyWorkerRuns: parsePositiveInt(env.MAX_MONTHLY_WORKER_RUNS, 100),
+    googleOAuth: {
+      clientId: env.GOOGLE_CLIENT_ID?.trim() || null,
+      clientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || null,
+      redirectUri: env.GOOGLE_REDIRECT_URI?.trim() || null,
+      testingMode: env.GOOGLE_OAUTH_TESTING_MODE !== 'false'
+    },
+    youtubeDailyQuotaLimit: parsePositiveInt(env.YOUTUBE_DAILY_QUOTA_LIMIT, 9000),
     githubDispatch: {
       owner: env.GITHUB_OWNER?.trim() || null,
       repo: env.GITHUB_REPO?.trim() || null,

@@ -15,7 +15,9 @@ const SENSITIVE_KEY_PATTERN =
 
 const TOKEN_VALUE_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
   { pattern: /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replacement: 'Bearer [REDACTED]' },
-  { pattern: /\bya29\.[A-Za-z0-9\-_]+\b/g, replacement: '[REDACTED_OAUTH_TOKEN]' },
+  { pattern: /\bya29\.[A-Za-z0-9\-_]+\b/g, replacement: '[REDACTED_OAUTH_ACCESS_TOKEN]' },
+  { pattern: /\b1\/\/[A-Za-z0-9\-_]{16,}\b/g, replacement: '[REDACTED_OAUTH_REFRESH_TOKEN]' },
+  { pattern: /\b4\/[0-9A-Za-z\-_]{16,}\b/g, replacement: '[REDACTED_OAUTH_CODE]' },
   { pattern: /\bAIza[0-9A-Za-z\-_]{20,}\b/g, replacement: '[REDACTED_GOOGLE_KEY]' },
   { pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, replacement: '[REDACTED_GITHUB_TOKEN]' },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, replacement: '[REDACTED_GITHUB_PAT]' },

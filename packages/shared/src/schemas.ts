@@ -9,13 +9,24 @@ export const PublishingModeSchema = z.enum(['approval', 'autopilot']);
 export type PublishingMode = z.infer<typeof PublishingModeSchema>;
 
 export const ConnectionStatusSchema = z.enum([
-  'disconnected',
-  'pending_authorization',
-  'connected',
-  'revoked',
-  'error'
+  'DISCONNECTED',
+  'AUTHORIZATION_PENDING',
+  'CONNECTED',
+  'TOKEN_REFRESH_REQUIRED',
+  'REAUTHORIZATION_REQUIRED',
+  'PERMISSION_DENIED',
+  'PROVIDER_UNAVAILABLE',
+  'ERROR'
 ]);
 export type ConnectionStatus = z.infer<typeof ConnectionStatusSchema>;
+
+export const RefreshTokenStatusSchema = z.enum(['missing', 'valid', 'expired', 'revoked']);
+export type RefreshTokenStatus = z.infer<typeof RefreshTokenStatusSchema>;
+
+export const StartYoutubeOAuthSchema = z.object({
+  channelProfileId: z.string().uuid(),
+  forceConsent: z.boolean().default(false)
+});
 
 export const BootstrapOwnerSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -144,6 +155,16 @@ export interface ChannelRecord {
   contentRestrictions: string[];
   topicsToAvoid: string[];
   connectionStatus: ConnectionStatus;
+  verifiedChannelTitle: string | null;
+  verifiedChannelHandle: string | null;
+  verifiedChannelThumbnailUrl: string | null;
+  verifiedSubscriberCount: number | null;
+  grantedScopes: string[];
+  accessTokenExpiresAt: string | null;
+  refreshTokenStatus: RefreshTokenStatus;
+  lastVerifiedAt: string | null;
+  revokedAt: string | null;
+  oauthErrorMessage: string | null;
   publishingMode: PublishingMode;
   automationActive: boolean;
   pausedReason: string | null;

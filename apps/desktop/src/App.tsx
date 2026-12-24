@@ -255,7 +255,7 @@ export function App() {
                   <div className="metric-label">Configured Channels</div>
                   <div className="metric-value">{overview.channels.length}</div>
                   <div className="metric-sub">
-                    {overview.channels.filter((c) => c.connectionStatus === 'connected').length} OAuth connected
+                    {overview.channels.filter((c) => c.connectionStatus === 'CONNECTED').length} OAuth connected
                   </div>
                 </div>
                 <div className="card">
