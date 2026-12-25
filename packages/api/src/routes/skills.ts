@@ -1,11 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ExecuteSkillSchema, RegisterSkillSchema } from '@autotube/shared';
-import {
-  type AiInferenceProvider,
-  GeminiFreeAiProvider,
-  NullFreeAiProvider
-} from '../ai/providerAdapter.js';
+import type { AiProviderGateway } from '../ai/aiGateway.js';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
 import type { StructuredLogger } from '../security/logger.js';
@@ -26,7 +22,7 @@ export interface CreateSkillsRouterOptions {
   repo: StorageRepository;
   logger: StructuredLogger;
   skillFetchImpl?: SkillFetchLike;
-  aiProvider?: AiInferenceProvider;
+  gateway: AiProviderGateway;
 }
 
 export function createSkillsRouter({
@@ -34,7 +30,7 @@ export function createSkillsRouter({
   repo,
   logger,
   skillFetchImpl,
-  aiProvider
+  gateway
 }: CreateSkillsRouterOptions): Router {
   const router = Router();
   router.use(requireOwnerAuth(repo, logger));
@@ -43,17 +39,13 @@ export function createSkillsRouter({
     skillFetchImpl,
     config.githubSkillsToken ?? config.githubDispatch.token
   );
-  const activeProvider: AiInferenceProvider =
-    aiProvider ??
-    (config.ai.geminiApiKey
-      ? new GeminiFreeAiProvider(config.ai.geminiApiKey, config.ai.geminiModel)
-      : new NullFreeAiProvider());
 
   router.get(
     '/providers/status',
     asyncRoute(async (_req, res) => {
+      const provider = await gateway.getActiveProviderStatus();
       res.json({
-        provider: activeProvider.getStatus(),
+        provider,
         costPolicy: 'INR_0_FREE_ONLY'
       });
     })
@@ -338,10 +330,11 @@ export function createSkillsRouter({
         skill.executionMode !== 'declarative_prompt_only' ||
         skill.securityStatus !== 'inspected_safe_declarative'
       ) {
+        const providerStatus = await gateway.getActiveProviderStatus(payload.providerId);
         const blockedRecord = await repo.recordSkillExecution({
           skillId: skill.id,
           channelId: payload.channelId ?? null,
-          providerId: activeProvider.id,
+          providerId: providerStatus.id,
           status: 'blocked',
           inputPayload: { taskInput: payload.taskInput },
           outputPayload: {},
@@ -380,45 +373,67 @@ export function createSkillsRouter({
         });
       }
 
-      const inference = await activeProvider.infer({
-        skill,
-        channel,
-        confirmedMemories,
-        taskInput: payload.taskInput
-      });
+      const gatewayRes = await gateway.generateText(
+        'You are executing an approved declarative prompt-only skill inside AutoTube AI.',
+        `--- TASK INPUT ---\n${payload.taskInput}`,
+        {
+          userId: req.authUser!.id,
+          channelId: channel?.id ?? null,
+          operation: 'skill_execution',
+          requestedProviderId: payload.providerId,
+          skill,
+          channel,
+          confirmedMemories,
+          maxOutputTokens: 800,
+          temperature: 0.4
+        }
+      );
+
+      const execStatus: 'completed' | 'not_configured' | 'provider_unavailable' = gatewayRes.ok
+        ? 'completed'
+        : gatewayRes.errorCode === 'AI_PROVIDER_NOT_CONFIGURED'
+        ? 'not_configured'
+        : 'provider_unavailable';
 
       const execution = await repo.recordSkillExecution({
         skillId: skill.id,
         channelId: channel?.id ?? null,
-        providerId: inference.providerId,
-        status: inference.status,
+        providerId: gatewayRes.providerId,
+        status: execStatus,
         inputPayload: {
           taskInput: payload.taskInput,
           confirmedMemoryCount: confirmedMemories.length
         },
-        outputPayload:
-          inference.status === 'completed'
-            ? {
-                isFixture: inference.isFixture,
-                outputText: inference.outputText ?? ''
-              }
-            : {},
-        errorMessage: inference.message ?? null
+        outputPayload: gatewayRes.ok
+          ? {
+              isFixture: gatewayRes.isFixture,
+              modelId: gatewayRes.modelId,
+              outputText: gatewayRes.text ?? ''
+            }
+          : {},
+        errorMessage: gatewayRes.message ?? null
       });
 
-      if (inference.status !== 'completed') {
-        res.status(503).json({
-          error: inference.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
-          message: inference.message ?? 'AI inference provider unavailable',
-          provider: activeProvider.getStatus(),
+      const providerStatus = await gateway.getActiveProviderStatus(payload.providerId);
+      if (!gatewayRes.ok) {
+        res.status(gatewayRes.statusCode).json({
+          error: gatewayRes.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          message: gatewayRes.message ?? 'AI inference provider unavailable',
+          provider: providerStatus,
           execution
         });
         return;
       }
 
       res.json({
-        provider: activeProvider.getStatus(),
-        inference,
+        provider: providerStatus,
+        inference: {
+          status: 'completed',
+          providerId: gatewayRes.providerId,
+          modelId: gatewayRes.modelId,
+          isFixture: gatewayRes.isFixture,
+          outputText: gatewayRes.text ?? ''
+        },
         execution
       });
     })

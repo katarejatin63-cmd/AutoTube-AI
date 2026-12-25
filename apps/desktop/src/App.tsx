@@ -27,6 +27,7 @@ import { AuthGate } from './components/AuthGate';
 import { AutomationView } from './components/AutomationView';
 import { ChannelBrainView } from './components/ChannelBrainView';
 import { ChannelsView } from './components/ChannelsView';
+import { ContentStudioView } from './components/ContentStudioView';
 import { PhaseModuleNotice } from './components/PhaseModuleNotice';
 import { ShieldView } from './components/ShieldView';
 import { SkillsManagerView } from './components/SkillsManagerView';
@@ -41,8 +42,8 @@ const NAV_ITEMS: Array<{
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'channels', label: 'Connected Channels', icon: Youtube },
   { id: 'channel_brain', label: 'Channel Brain', icon: Brain },
-  { id: 'content_planner', label: 'AI Content Planner', phaseBadge: 'P4', icon: Sparkles },
-  { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P4-6', icon: Clapperboard },
+  { id: 'content_planner', label: 'AI Content Studio', icon: Sparkles },
+  { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P5-6', icon: Clapperboard },
   { id: 'video_library', label: 'Video Library', phaseBadge: 'P6-7', icon: Film },
   { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar },
   { id: 'automation', label: 'Automation Control', icon: Activity },
@@ -380,27 +381,16 @@ export function App() {
           )}
 
           {section === 'content_planner' && (
-            <PhaseModuleNotice
-              title="AI Content Planner & Research Engine"
-              phase="Phase 4"
-              status="NOT STARTED"
-              summary="Autonomous multi-source research, topic generation, and AI script planning activate in Phase 4 on top of the Phase 3 Channel Brain and declarative GitHub Skills engine."
-              plannedCapabilities={[
-                'Traceable primary-source URLs and retrieval timestamps (no fabricated stats)',
-                'CORTEX Fast Path vs Deep Path routing using verified declarative skills',
-                'Automated candidate scoring filtered by Channel Brain duplicate detection'
-              ]}
-            />
+            <ContentStudioView channels={overview?.channels ?? []} />
           )}
 
           {section === 'video_studio' && (
             <PhaseModuleNotice
-              title="AI Script, Storyboard & FFmpeg Video Studio"
-              phase="Phase 4–6"
+              title="Voice, Visual Assets & FFmpeg Video Studio"
+              phase="Phase 5–6"
               status="NOT STARTED"
-              summary="All video rendering executes strictly on the Linux/GitHub Actions cloud worker via native FFmpeg—never on your desktop laptop."
+              summary="TTS narration, visual provenance collection, and cloud FFmpeg video assembly activate in Phases 5–6 using approved Phase 4 scripts and storyboards."
               plannedCapabilities={[
-                'Structured scene storyboard with Hindi/English/Hinglish narration support',
                 'Zero-cost Piper/Kokoro TTS + Wikimedia/NASA/Pexels/SVG visual provenance',
                 '16:9 and 9:16 FFmpeg templates, audio normalization, subtitles, and automated QA gates'
               ]}

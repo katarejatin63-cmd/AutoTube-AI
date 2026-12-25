@@ -1,18 +1,17 @@
 # KNOWN_ISSUES.md — Reproducible Blockers & Limitations
 
-1. **Live Google OAuth 2.0 Connection (`REQUIRES AUTHORIZATION`):**
-   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` are not provisioned in the workspace environment. Mocked Google OAuth and YouTube Data API tests pass (`5/5`), while live YouTube channel verification remains `REQUIRES AUTHORIZATION` until the owner provides OAuth credentials on the server.
-2. **Google OAuth Testing Mode 7-Day Expiration:**
-   - External Google Cloud apps in Testing mode restrict authorization to listed test users and expire issued refresh tokens every 7 days (`invalid_grant`).
-3. **Unconfigured Zero-Cost AI & Semantic Embedding Providers (`NOT_CONFIGURED`):**
-   - `GEMINI_API_KEY` is not set in the local workspace, so `NullFreeAiProvider` returns `503 AI_PROVIDER_NOT_CONFIGURED` and `SemanticEmbeddingAdapter` reports `NOT_CONFIGURED` (duplicate detection currently uses `deterministic_lexical_similarity` only).
-   - No live GitHub API integration test against public GitHub repos was executed in automated offline CI tests (all Skill Inspector tests use deterministic mock `fetchImpl` responses; unauthenticated live GitHub API calls are subject to GitHub's 60 req/hr IP rate limit unless `GITHUB_SKILLS_TOKEN` is optionally configured).
-4. **Executable Third-Party Skills Disabled Under No-Docker Policy:**
-   - Because Docker is strictly prohibited (`DECISIONS.md` / `PROJECT_SPEC.md`) and bare subprocesses are not a secure OS sandbox, third-party GitHub skills containing executable code, dependencies, network calls, or filesystem calls remain permanently classified `disabled_executable` (`403 SKILL_ACTIVATION_BLOCKED`). Only audited declarative `SKILL.md` skills with verified permissive licenses can activate.
-5. **Unprovisioned Cloud Infrastructure Accounts:**
-   - Live PostgreSQL (`DATABASE_URL` on Supabase Free / Neon Free), Render Free Web Service, GitHub remote secrets for `cloud-worker.yml`, Cloudflare Cron Worker deployment, and Backblaze B2 private bucket keys remain unprovisioned in this workspace.
-6. **Verified Free-Tier Platform Constraints:**
-   - Render Free Web Service (512 MB RAM, 0.1 CPU, 15-min sleep, 30-day free Postgres expiry — use Supabase/Neon instead).
-   - Supabase Free (50 MB max single file upload, 7-day inactivity pause).
-   - Backblaze B2 Free (10 GB private storage card-free; public buckets require a credit card).
-   - GitHub Actions Free (ephemeral batch runner only; 2,000 Linux mins/mo private, 500 MB artifacts, 360 min max job).
+1. **Live Free-Tier AI Inference Unconfigured (`BLOCKED` / `REQUIRES AUTHORIZATION`):**
+   - `GEMINI_API_KEY` (`+ GEMINI_MODEL` + `GEMINI_FREE_TIER_CONFIRMED=true`) and `OPENROUTER_API_KEY` (`+ OPENROUTER_MODEL` ending in `:free`) are not set in this workspace. `NullFreeAiProvider` remains the safe active default and honestly returns `503 AI_PROVIDER_NOT_CONFIGURED`. No live AI-generated scripts have been produced yet — Phase 4 workflow tests ran against `DeterministicFixtureAiProvider` (`isFixture: true`) and mocked `fetch` responses.
+2. **Free-Tier Data Privacy Trade-Off:**
+   - Official Google AI Studio Free Tier and many OpenRouter `:free` hosts may retain or train on prompt/response content. Secrets, tokens, and private credentials must never be included in prompts.
+3. **OpenRouter Unfunded Daily Limit & Provider Availability:**
+   - Unfunded OpenRouter accounts are capped at `20 RPM` and `50 RPD` (failed calls count toward the cap); local gateway defaults to `AI_DAILY_REQUEST_LIMIT=40`. Specific `:free` models can change availability dynamically.
+4. **Live Google OAuth 2.0 Connection (`REQUIRES AUTHORIZATION`):**
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` remain unconfigured; external Google Testing mode expires refresh tokens after 7 days.
+5. **Unconfigured Semantic Embeddings & Offline Research/Skill Fetch Tests:**
+   - `SemanticEmbeddingAdapter` remains `NOT_CONFIGURED` (duplicate detection and claim verification use deterministic lexical/numeric overlap).
+   - Live GitHub API / live public HTML/RSS network calls were not executed in automated offline CI tests.
+6. **Executable Third-Party Skills Disabled Under No-Docker Policy:**
+   - Third-party GitHub skills with executable code, dependencies, network, or filesystem calls remain blocked (`disabled_executable`).
+7. **Unprovisioned Cloud Infrastructure Accounts:**
+   - Live PostgreSQL (`DATABASE_URL`), Render Free Web Service, GitHub Actions remote secrets, Cloudflare Cron Worker deployment, and Backblaze B2 private bucket keys remain unprovisioned locally.

@@ -36,8 +36,19 @@ export interface AppConfig {
   };
   githubSkillsToken: string | null;
   ai: {
+    defaultProvider: 'auto' | 'gemini' | 'openrouter' | 'none';
     geminiApiKey: string | null;
-    geminiModel: string;
+    geminiModel: string | null;
+    geminiFreeTierConfirmed: boolean;
+    openRouterApiKey: string | null;
+    openRouterModel: string | null;
+    dailyRequestLimit: number;
+    monthlyRequestLimit: number;
+    maxInputChars: number;
+    maxOutputTokens: number;
+    maxJobTokens: number;
+    requestTimeoutMs: number;
+    maxRetries: number;
   };
   artifactStorage: {
     provider: 'local_temp' | 'supabase' | 'backblaze_b2';
@@ -177,8 +188,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     githubSkillsToken: env.GITHUB_SKILLS_TOKEN?.trim() || null,
     ai: {
+      defaultProvider:
+        env.AI_DEFAULT_PROVIDER === 'gemini' ||
+        env.AI_DEFAULT_PROVIDER === 'openrouter' ||
+        env.AI_DEFAULT_PROVIDER === 'none'
+          ? env.AI_DEFAULT_PROVIDER
+          : 'auto',
       geminiApiKey: env.GEMINI_API_KEY?.trim() || null,
-      geminiModel: env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
+      geminiModel: env.GEMINI_MODEL?.trim() || null,
+      geminiFreeTierConfirmed: env.GEMINI_FREE_TIER_CONFIRMED === 'true',
+      openRouterApiKey: env.OPENROUTER_API_KEY?.trim() || null,
+      openRouterModel: env.OPENROUTER_MODEL?.trim() || null,
+      dailyRequestLimit: parsePositiveInt(env.AI_DAILY_REQUEST_LIMIT, 40),
+      monthlyRequestLimit: parsePositiveInt(env.AI_MONTHLY_REQUEST_LIMIT, 600),
+      maxInputChars: parsePositiveInt(env.AI_MAX_INPUT_CHARS, 24_000),
+      maxOutputTokens: parsePositiveInt(env.AI_MAX_OUTPUT_TOKENS, 2048),
+      maxJobTokens: parsePositiveInt(env.AI_MAX_JOB_TOKENS, 8192),
+      requestTimeoutMs: parsePositiveInt(env.AI_REQUEST_TIMEOUT_MS, 30_000),
+      maxRetries: Math.min(Math.max(Number.parseInt(env.AI_MAX_RETRIES ?? '2', 10) || 2, 0), 3)
     },
     artifactStorage: {
       provider: storageProvider,

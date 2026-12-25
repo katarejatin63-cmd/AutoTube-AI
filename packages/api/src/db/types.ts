@@ -1,15 +1,27 @@
 import type {
+  AiProviderStateRecord,
+  AiUsageRecord,
   ChannelConfigInput,
   ChannelConfigUpdate,
   ChannelMemoryRecord,
   ChannelRecord,
+  ClaimVerificationRecord,
+  ClaimVerificationStatus,
   ConnectionStatus,
+  ContentCandidateRecord,
+  ContentCandidateStatus,
   CreateChannelMemorySchema,
   CreateTaskInput,
   DashboardOverviewResponse,
+  GenerationHistoryRecord,
   MemoryCategory,
   MemoryConfirmationStatus,
   RefreshTokenStatus,
+  ResearchSessionRecord,
+  ResearchSourceRecord,
+  ResearchSourceType,
+  ScriptSection,
+  ScriptVersionRecord,
   SecurityEventRecord,
   SkillCategory,
   SkillChangeEntry,
@@ -21,12 +33,16 @@ import type {
   SkillRecord,
   SkillSecurityStatus,
   StorageAssetCategory,
+  StoryboardRecord,
+  StoryboardScene,
   TaskEventRecord,
   TaskRecord,
   TaskState,
   TopicIdeaRecord,
   TopicIdeaStatus,
   UserSummary,
+  VideoFormat,
+  VideoProjectRecord,
   WorkerHeartbeatInput,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
@@ -319,6 +335,203 @@ export interface StorageRepository {
     errorMessage?: string | null;
   }): Promise<SkillExecutionRecord>;
   listSkillExecutions(skillId?: string, limit?: number): Promise<SkillExecutionRecord[]>;
+
+  // Phase 4: AI Provider Governance
+  getAiProviderState(providerId: string): Promise<AiProviderStateRecord | null>;
+  listAiProviderStates(): Promise<AiProviderStateRecord[]>;
+  recordAiProviderOutcome(input: {
+    providerId: string;
+    succeeded: boolean;
+    errorCode?: string | null;
+    blockProvider?: boolean;
+    blockedReason?: string | null;
+  }): Promise<AiProviderStateRecord>;
+  clearAiProviderBlock(providerId: string): Promise<AiProviderStateRecord | null>;
+  recordAiUsage(input: {
+    userId: string | null;
+    channelId: string | null;
+    taskId: string | null;
+    providerId: string;
+    modelId: string;
+    operation: string;
+    status: string;
+    errorCode?: string | null;
+    httpStatus?: number | null;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    durationMs: number;
+    isFixture: boolean;
+    blockedProvider: boolean;
+    details?: Record<string, unknown>;
+  }): Promise<AiUsageRecord>;
+  listAiUsage(limit?: number): Promise<AiUsageRecord[]>;
+  getAiUsageTotalsSince(
+    sinceIso: string,
+    providerId?: string
+  ): Promise<{ requests: number; tokens: number }>;
+
+  // Phase 4: Research Engine
+  createResearchSession(input: {
+    userId: string;
+    channelId: string;
+    taskId?: string | null;
+    topic: string;
+    status: ResearchSessionRecord['status'];
+    summary: string;
+    conflicts: string[];
+    facts: string[];
+    interpretations: string[];
+    limitations: string[];
+    providerId?: string | null;
+    modelId?: string | null;
+    isFixture?: boolean;
+    sources: Array<{
+      sourceType: ResearchSourceType;
+      url: string | null;
+      title: string;
+      publishedAt: string | null;
+      retrievedAt: string;
+      contentExcerpt: string;
+      contentSha256: string | null;
+      accessStatus: ResearchSourceRecord['accessStatus'];
+      accessNote: string | null;
+      outdatedFlag: boolean;
+      claims: string[];
+      isUntrustedData: boolean;
+    }>;
+  }): Promise<ResearchSessionRecord>;
+  listResearchSessions(channelId: string, limit?: number): Promise<ResearchSessionRecord[]>;
+  getResearchSessionById(channelId: string, sessionId: string): Promise<ResearchSessionRecord | null>;
+
+  // Phase 4: Content Candidates
+  createContentCandidate(input: {
+    channelId: string;
+    researchSessionId: string | null;
+    ideaId?: string | null;
+    title: string;
+    mainAngle: string;
+    viewerBenefit: string;
+    intendedAudience: string;
+    researchRequirements: string[];
+    supportingReferences: string[];
+    estimatedComplexity: 'low' | 'medium' | 'high';
+    recommendedDurationSec: number;
+    duplicateCheck: Record<string, unknown>;
+    confidence: number;
+    selectionExplanation: string;
+    rankingScore: number;
+    status?: ContentCandidateStatus;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<ContentCandidateRecord>;
+  listContentCandidates(
+    channelId: string,
+    statusFilter?: ContentCandidateStatus
+  ): Promise<ContentCandidateRecord[]>;
+  getContentCandidateById(channelId: string, candidateId: string): Promise<ContentCandidateRecord | null>;
+  updateContentCandidate(
+    channelId: string,
+    candidateId: string,
+    updates: Partial<{
+      title: string;
+      mainAngle: string;
+      viewerBenefit: string;
+      intendedAudience: string;
+      recommendedDurationSec: number;
+      status: ContentCandidateStatus;
+      ideaId: string | null;
+      duplicateCheck: Record<string, unknown>;
+    }>
+  ): Promise<ContentCandidateRecord | null>;
+
+  // Phase 4: Projects, Scripts, Storyboards, Claims & Generation History
+  createVideoProject(input: {
+    channelId: string;
+    ideaId?: string | null;
+    title: string;
+    durationSec: number;
+    format: VideoFormat;
+    status?: string;
+  }): Promise<VideoProjectRecord>;
+  listVideoProjects(channelId: string): Promise<VideoProjectRecord[]>;
+  getVideoProjectById(userId: string, projectId: string): Promise<VideoProjectRecord | null>;
+  updateVideoProjectStatus(projectId: string, status: string): Promise<void>;
+
+  createScriptVersion(input: {
+    projectId: string;
+    channelId: string;
+    status?: 'draft' | 'approved' | 'superseded';
+    language: string;
+    title: string;
+    hook: string;
+    sections: ScriptSection[];
+    fullText: string;
+    wordCount: number;
+    estimatedDurationSec: number;
+    providerId: string | null;
+    modelId: string | null;
+    skillId: string | null;
+    isFixture: boolean;
+    notes: string | null;
+  }): Promise<ScriptVersionRecord>;
+  listScriptVersions(projectId: string): Promise<ScriptVersionRecord[]>;
+  getScriptVersionById(projectId: string, versionId: string): Promise<ScriptVersionRecord | null>;
+  approveScriptVersion(projectId: string, versionId: string): Promise<ScriptVersionRecord | null>;
+
+  createStoryboard(input: {
+    projectId: string;
+    scriptVersionId: string;
+    channelId: string;
+    scenes: StoryboardScene[];
+    totalEstimatedDurationSec: number;
+    requestedDurationSec: number;
+    durationVariancePct: number;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<StoryboardRecord>;
+  listStoryboards(projectId: string): Promise<StoryboardRecord[]>;
+
+  replaceClaimVerifications(
+    projectId: string,
+    scriptVersionId: string,
+    claims: Array<{
+      researchSessionId: string | null;
+      claimText: string;
+      supportingSourceId: string | null;
+      supportingSourceUrl: string | null;
+      status: ClaimVerificationStatus;
+      evidenceExcerpt: string | null;
+      verificationMethod: string;
+      resolutionNote: string | null;
+    }>
+  ): Promise<ClaimVerificationRecord[]>;
+  listClaimVerifications(projectId: string, scriptVersionId?: string): Promise<ClaimVerificationRecord[]>;
+  updateClaimVerification(
+    projectId: string,
+    claimId: string,
+    updates: { status: ClaimVerificationStatus; resolutionNote: string }
+  ): Promise<ClaimVerificationRecord | null>;
+
+  recordGenerationHistory(input: {
+    userId: string;
+    channelId: string;
+    projectId?: string | null;
+    taskId?: string | null;
+    operation: string;
+    providerId?: string | null;
+    modelId?: string | null;
+    skillId?: string | null;
+    status: string;
+    isFixture?: boolean;
+    inputSummary?: Record<string, unknown>;
+    outputSummary?: Record<string, unknown>;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  }): Promise<GenerationHistoryRecord>;
+  listGenerationHistory(channelId: string, projectId?: string, limit?: number): Promise<GenerationHistoryRecord[]>;
 
   getTaskEvents(taskId: string): Promise<TaskEventRecord[]>;
   getOverviewForUser(userId: string): Promise<DashboardOverviewResponse>;

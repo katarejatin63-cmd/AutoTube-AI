@@ -5,9 +5,14 @@ import { redactString, type HealthStatusResponse } from '@autotube/shared';
 import type { AppConfig } from './config.js';
 import type { StorageRepository } from './db/types.js';
 import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
+import { AiProviderGateway } from './ai/aiGateway.js';
+import type { AiInferenceProvider } from './ai/providerAdapter.js';
+import type { ResearchFetchLike } from './research/researchEngine.js';
+import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
+import { createContentRouter } from './routes/content.js';
 import { asyncRoute } from './routes/helpers.js';
 import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
@@ -15,7 +20,6 @@ import { createSkillsRouter } from './routes/skills.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { createWorkersRouter } from './routes/workers.js';
 import { createYoutubeRouter } from './routes/youtube.js';
-import type { AiInferenceProvider } from './ai/providerAdapter.js';
 import type { SkillFetchLike } from './skills/githubSkillInspector.js';
 import { StructuredLogger } from './security/logger.js';
 import {
@@ -41,7 +45,11 @@ export interface CreateAppOptions {
   logger?: StructuredLogger;
   fetchImpl?: FetchLike;
   skillFetchImpl?: SkillFetchLike;
+  researchFetchImpl?: ResearchFetchLike;
+  aiFetchImpl?: typeof fetch;
   aiProvider?: AiInferenceProvider;
+  aiProviders?: AiInferenceProvider[];
+  aiSleepImpl?: (ms: number) => Promise<void>;
 }
 
 export function createApp({
@@ -50,7 +58,11 @@ export function createApp({
   logger = new StructuredLogger(),
   fetchImpl,
   skillFetchImpl,
-  aiProvider
+  researchFetchImpl,
+  aiFetchImpl,
+  aiProvider,
+  aiProviders,
+  aiSleepImpl
 }: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
@@ -117,11 +129,25 @@ export function createApp({
   );
 
   const youtubeService = new GoogleYouTubeService(config, repo, logger, fetchImpl);
+  const aiGateway = new AiProviderGateway({
+    config,
+    repo,
+    logger,
+    aiProvider,
+    providers: aiProviders,
+    fetchImpl: aiFetchImpl,
+    sleepImpl: aiSleepImpl
+  });
 
   app.use('/api/v1/auth', createAuthRouter(config, repo, logger, authLimiter));
   app.use('/api/v1/channels', createChannelsRouter(repo, logger));
   app.use('/api/v1/brain', createBrainRouter(repo, logger));
-  app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, aiProvider }));
+  app.use('/api/v1/ai', createAiRouter({ repo, logger, gateway: aiGateway }));
+  app.use(
+    '/api/v1/content',
+    createContentRouter({ repo, logger, gateway: aiGateway, researchFetchImpl })
+  );
+  app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));

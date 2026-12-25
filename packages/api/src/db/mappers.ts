@@ -1,15 +1,27 @@
 import type {
+  AiProviderStateRecord,
+  AiUsageRecord,
   ChannelBranding,
   ChannelConfigInput,
   ChannelMemoryRecord,
   ChannelRecord,
+  ClaimVerificationRecord,
+  ClaimVerificationStatus,
   ConnectionStatus,
+  ContentCandidateRecord,
+  ContentCandidateStatus,
+  GenerationHistoryRecord,
   MemoryCategory,
   MemoryConfirmationStatus,
   MemoryCorrectionEntry,
   ProfileSource,
   PublishingMode,
   RefreshTokenStatus,
+  ResearchSessionRecord,
+  ResearchSourceRecord,
+  ResearchSourceType,
+  ScriptSection,
+  ScriptVersionRecord,
   SecurityEventRecord,
   SkillCategory,
   SkillChangeEntry,
@@ -21,6 +33,8 @@ import type {
   SkillRecord,
   SkillSecurityStatus,
   StorageAssetCategory,
+  StoryboardRecord,
+  StoryboardScene,
   TaskEventRecord,
   TaskRecord,
   TaskState,
@@ -28,6 +42,7 @@ import type {
   TopicIdeaStatus,
   UserSummary,
   VideoFormat,
+  VideoProjectRecord,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
 import type { StorageObjectRecord } from './types.js';
@@ -405,6 +420,209 @@ export function mapSkillExecutionRow(row: Record<string, unknown>): SkillExecuti
   };
 }
 
+export function mapAiProviderStateRow(row: Record<string, unknown>): AiProviderStateRecord {
+  return {
+    providerId: String(row.provider_id),
+    blocked: Boolean(row.blocked),
+    blockedReason: row.blocked_reason ? String(row.blocked_reason) : null,
+    consecutiveErrors: Number(row.consecutive_errors ?? 0),
+    lastErrorCode: row.last_error_code ? String(row.last_error_code) : null,
+    lastErrorAt: row.last_error_at ? toIsoString(row.last_error_at) : null,
+    lastSuccessAt: row.last_success_at ? toIsoString(row.last_success_at) : null,
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapAiUsageRow(row: Record<string, unknown>): AiUsageRecord {
+  return {
+    id: String(row.id),
+    userId: row.user_id ? String(row.user_id) : null,
+    channelId: row.channel_id ? String(row.channel_id) : null,
+    taskId: row.task_id ? String(row.task_id) : null,
+    providerId: String(row.provider_id),
+    modelId: String(row.model_id),
+    operation: String(row.operation),
+    status: String(row.status),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    httpStatus: row.http_status !== null && row.http_status !== undefined ? Number(row.http_status) : null,
+    inputTokens: Number(row.input_tokens ?? 0),
+    outputTokens: Number(row.output_tokens ?? 0),
+    totalTokens: Number(row.total_tokens ?? 0),
+    durationMs: Number(row.duration_ms ?? 0),
+    isFixture: Boolean(row.is_fixture),
+    blockedProvider: Boolean(row.blocked_provider),
+    details: parseJsonColumn<Record<string, unknown>>(row.details_json, {}),
+    recordedAt: toIsoString(row.recorded_at)
+  };
+}
+
+export function mapResearchSourceRow(row: Record<string, unknown>): ResearchSourceRecord {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    sourceType: row.source_type as ResearchSourceType,
+    url: row.url ? String(row.url) : null,
+    title: String(row.title),
+    publishedAt: row.published_at ? String(row.published_at) : null,
+    retrievedAt: toIsoString(row.retrieved_at),
+    contentExcerpt: String(row.content_excerpt ?? ''),
+    contentSha256: row.content_sha256 ? String(row.content_sha256) : null,
+    accessStatus: row.access_status as ResearchSourceRecord['accessStatus'],
+    accessNote: row.access_note ? String(row.access_note) : null,
+    outdatedFlag: Boolean(row.outdated_flag),
+    claims: parseJsonColumn<string[]>(row.claims_json, []),
+    isUntrustedData: row.is_untrusted_data === undefined ? true : Boolean(row.is_untrusted_data),
+    createdAt: toIsoString(row.created_at)
+  };
+}
+
+export function mapResearchSessionRow(
+  row: Record<string, unknown>,
+  sources: ResearchSourceRecord[] = []
+): ResearchSessionRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    topic: String(row.topic),
+    status: row.status as ResearchSessionRecord['status'],
+    summary: String(row.summary ?? ''),
+    conflicts: parseJsonColumn<string[]>(row.conflicts_json, []),
+    facts: parseJsonColumn<string[]>(row.facts_json, []),
+    interpretations: parseJsonColumn<string[]>(row.interpretations_json, []),
+    limitations: parseJsonColumn<string[]>(row.limitations_json, []),
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    modelId: row.model_id ? String(row.model_id) : null,
+    isFixture: Boolean(row.is_fixture),
+    sources,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapContentCandidateRow(row: Record<string, unknown>): ContentCandidateRecord {
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    researchSessionId: row.research_session_id ? String(row.research_session_id) : null,
+    ideaId: row.idea_id ? String(row.idea_id) : null,
+    title: String(row.title),
+    mainAngle: String(row.main_angle),
+    viewerBenefit: String(row.viewer_benefit),
+    intendedAudience: String(row.intended_audience),
+    researchRequirements: parseJsonColumn<string[]>(row.research_requirements_json, []),
+    supportingReferences: parseJsonColumn<string[]>(row.supporting_references_json, []),
+    estimatedComplexity: (row.estimated_complexity as 'low' | 'medium' | 'high') ?? 'medium',
+    recommendedDurationSec: Number(row.recommended_duration_sec ?? 480),
+    duplicateCheck: parseJsonColumn<Record<string, unknown>>(row.duplicate_check_json, {}),
+    confidence: Number(row.confidence ?? 0.5),
+    selectionExplanation: String(row.selection_explanation),
+    rankingScore: Number(row.ranking_score ?? 0),
+    status: (row.status as ContentCandidateStatus) ?? 'candidate',
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    modelId: row.model_id ? String(row.model_id) : null,
+    isFixture: Boolean(row.is_fixture),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapVideoProjectRow(row: Record<string, unknown>): VideoProjectRecord {
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    ideaId: row.idea_id ? String(row.idea_id) : null,
+    title: String(row.title),
+    durationSec: Number(row.duration_sec ?? 0),
+    format: (row.format as VideoFormat) ?? '16:9',
+    status: String(row.status ?? 'draft'),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapScriptVersionRow(row: Record<string, unknown>): ScriptVersionRecord {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    channelId: String(row.channel_id),
+    versionNumber: Number(row.version_number ?? 1),
+    status: (row.status as ScriptVersionRecord['status']) ?? 'draft',
+    language: String(row.language ?? 'English'),
+    title: String(row.title),
+    hook: String(row.hook ?? ''),
+    sections: parseJsonColumn<ScriptSection[]>(row.sections_json, []),
+    fullText: String(row.full_text ?? ''),
+    wordCount: Number(row.word_count ?? 0),
+    estimatedDurationSec: Number(row.estimated_duration_sec ?? 0),
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    modelId: row.model_id ? String(row.model_id) : null,
+    skillId: row.skill_id ? String(row.skill_id) : null,
+    isFixture: Boolean(row.is_fixture),
+    notes: row.notes ? String(row.notes) : null,
+    createdAt: toIsoString(row.created_at),
+    approvedAt: row.approved_at ? toIsoString(row.approved_at) : null
+  };
+}
+
+export function mapStoryboardRow(row: Record<string, unknown>): StoryboardRecord {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    scriptVersionId: String(row.script_version_id),
+    channelId: String(row.channel_id),
+    scenes: parseJsonColumn<StoryboardScene[]>(row.scenes_json, []),
+    totalEstimatedDurationSec: Number(row.total_estimated_duration_sec ?? 0),
+    requestedDurationSec: Number(row.requested_duration_sec ?? 0),
+    durationVariancePct: Number(row.duration_variance_pct ?? 0),
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    modelId: row.model_id ? String(row.model_id) : null,
+    isFixture: Boolean(row.is_fixture),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapClaimVerificationRow(row: Record<string, unknown>): ClaimVerificationRecord {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    scriptVersionId: String(row.script_version_id),
+    researchSessionId: row.research_session_id ? String(row.research_session_id) : null,
+    claimText: String(row.claim_text),
+    supportingSourceId: row.supporting_source_id ? String(row.supporting_source_id) : null,
+    supportingSourceUrl: row.supporting_source_url ? String(row.supporting_source_url) : null,
+    status: (row.status as ClaimVerificationStatus) ?? 'missing_evidence',
+    evidenceExcerpt: row.evidence_excerpt ? String(row.evidence_excerpt) : null,
+    verificationMethod: String(row.verification_method ?? 'deterministic_source_overlap'),
+    resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapGenerationHistoryRow(row: Record<string, unknown>): GenerationHistoryRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    projectId: row.project_id ? String(row.project_id) : null,
+    taskId: row.task_id ? String(row.task_id) : null,
+    operation: String(row.operation),
+    providerId: row.provider_id ? String(row.provider_id) : null,
+    modelId: row.model_id ? String(row.model_id) : null,
+    skillId: row.skill_id ? String(row.skill_id) : null,
+    status: String(row.status),
+    isFixture: Boolean(row.is_fixture),
+    inputSummary: parseJsonColumn<Record<string, unknown>>(row.input_summary_json, {}),
+    outputSummary: parseJsonColumn<Record<string, unknown>>(row.output_summary_json, {}),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    createdAt: toIsoString(row.created_at)
+  };
+}
+
 export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Cloud API & Auth Foundation',
@@ -431,10 +649,16 @@ export const PHASE1_MODULE_STATUSES = [
     note: 'Persistent memory provenance, lexical topic deduplication, GitHub SKILL.md scanner, declarative-only registry & provider-independent AI interface.'
   },
   {
-    module: 'Script, TTS, Visuals & FFmpeg Studio',
-    phase: 'Phase 4–6',
+    module: 'AI Gateway, Research & Script Studio',
+    phase: 'Phase 4',
+    status: 'IMPLEMENTED' as const,
+    note: 'Zero-cost AI gateway (Gemini free-tier confirmation + OpenRouter :free allowlist), SSRF-safe URL/RSS research, topic planner, immutable script versions, storyboards & source-overlap claim checks (live AI requires free key).'
+  },
+  {
+    module: 'Voice, Visuals & FFmpeg Studio',
+    phase: 'Phase 5–6',
     status: 'NOT STARTED' as const,
-    note: 'Production pipelines execute on Linux/GitHub Actions cloud workers in Phases 4–6.'
+    note: 'TTS, visual assets & full cloud FFmpeg video assembly planned for Phases 5–6.'
   },
   {
     module: 'Publishing & Analytics Intelligence',

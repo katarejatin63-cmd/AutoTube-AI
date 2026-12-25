@@ -7,17 +7,29 @@ import {
   assertValidTaskTransition,
   redactSensitiveData,
   redactString,
+  type AiProviderStateRecord,
+  type AiUsageRecord,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
   type ChannelRecord,
+  type ClaimVerificationRecord,
+  type ClaimVerificationStatus,
   type ConnectionStatus,
+  type ContentCandidateRecord,
+  type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type GenerationHistoryRecord,
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type RefreshTokenStatus,
+  type ResearchSessionRecord,
+  type ResearchSourceRecord,
+  type ResearchSourceType,
+  type ScriptSection,
+  type ScriptVersionRecord,
   type SecurityEventRecord,
   type SkillCategory,
   type SkillChangeEntry,
@@ -29,28 +41,42 @@ import {
   type SkillRecord,
   type SkillSecurityStatus,
   type StorageAssetCategory,
+  type StoryboardRecord,
+  type StoryboardScene,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
   type TopicIdeaRecord,
   type TopicIdeaStatus,
   type UserSummary,
+  type VideoFormat,
+  type VideoProjectRecord,
   type WorkerHeartbeatInput,
   type WorkerHeartbeatRecord
 } from '@autotube/shared';
 import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  mapAiProviderStateRow,
+  mapAiUsageRow,
   mapChannelMemoryRow,
   mapChannelRow,
+  mapClaimVerificationRow,
+  mapContentCandidateRow,
+  mapGenerationHistoryRow,
+  mapResearchSessionRow,
+  mapResearchSourceRow,
+  mapScriptVersionRow,
   mapSecurityEventRow,
   mapSkillExecutionRow,
   mapSkillRow,
   mapStorageObjectRow,
+  mapStoryboardRow,
   mapTaskEventRow,
   mapTaskRow,
   mapTopicIdeaRow,
   mapUserSummary,
+  mapVideoProjectRow,
   mapWorkerRow,
   mergeChannelConfigInput,
   parseJsonColumn,
@@ -1493,6 +1519,760 @@ export class PostgresRepository implements StorageRepository {
         )
       : await this.pool.query(`SELECT * FROM skill_executions ORDER BY executed_at DESC LIMIT $1`, [safeLimit]);
     return res.rows.map(mapSkillExecutionRow);
+  }
+
+  // Phase 4: AI Provider Governance
+  async getAiProviderState(providerId: string): Promise<AiProviderStateRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM ai_provider_state WHERE provider_id = $1`, [
+      providerId
+    ]);
+    return res.rows[0] ? mapAiProviderStateRow(res.rows[0]) : null;
+  }
+
+  async listAiProviderStates(): Promise<AiProviderStateRecord[]> {
+    const res = await this.pool.query(`SELECT * FROM ai_provider_state ORDER BY provider_id ASC`);
+    return res.rows.map(mapAiProviderStateRow);
+  }
+
+  async recordAiProviderOutcome(input: {
+    providerId: string;
+    succeeded: boolean;
+    errorCode?: string | null;
+    blockProvider?: boolean;
+    blockedReason?: string | null;
+  }): Promise<AiProviderStateRecord> {
+    const now = new Date().toISOString();
+    const res = input.succeeded
+      ? await this.pool.query(
+          `INSERT INTO ai_provider_state (provider_id, blocked, consecutive_errors, last_success_at, updated_at)
+           VALUES ($1, FALSE, 0, $2, $2)
+           ON CONFLICT (provider_id) DO UPDATE
+           SET consecutive_errors = 0, last_success_at = $2, updated_at = $2
+           RETURNING *`,
+          [input.providerId, now]
+        )
+      : await this.pool.query(
+          `INSERT INTO ai_provider_state
+             (provider_id, blocked, blocked_reason, consecutive_errors, last_error_code, last_error_at, updated_at)
+           VALUES ($1, $2, $3, 1, $4, $5, $5)
+           ON CONFLICT (provider_id) DO UPDATE
+           SET blocked = CASE WHEN $2 THEN TRUE ELSE ai_provider_state.blocked END,
+               blocked_reason = CASE WHEN $2 THEN COALESCE($3, ai_provider_state.blocked_reason) ELSE ai_provider_state.blocked_reason END,
+               consecutive_errors = ai_provider_state.consecutive_errors + 1,
+               last_error_code = $4,
+               last_error_at = $5,
+               updated_at = $5
+           RETURNING *`,
+          [
+            input.providerId,
+            Boolean(input.blockProvider),
+            input.blockedReason ?? null,
+            input.errorCode ?? null,
+            now
+          ]
+        );
+    return mapAiProviderStateRow(res.rows[0]!);
+  }
+
+  async clearAiProviderBlock(providerId: string): Promise<AiProviderStateRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE ai_provider_state
+       SET blocked = FALSE, blocked_reason = NULL, consecutive_errors = 0, updated_at = NOW()
+       WHERE provider_id = $1
+       RETURNING *`,
+      [providerId]
+    );
+    return res.rows[0] ? mapAiProviderStateRow(res.rows[0]) : null;
+  }
+
+  async recordAiUsage(input: {
+    userId: string | null;
+    channelId: string | null;
+    taskId: string | null;
+    providerId: string;
+    modelId: string;
+    operation: string;
+    status: string;
+    errorCode?: string | null;
+    httpStatus?: number | null;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    durationMs: number;
+    isFixture: boolean;
+    blockedProvider: boolean;
+    details?: Record<string, unknown>;
+  }): Promise<AiUsageRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO ai_provider_usage
+       (id, user_id, channel_id, task_id, provider_id, model_id, operation, status, error_code, http_status,
+        input_tokens, output_tokens, total_tokens, duration_ms, is_fixture, blocked_provider, details_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.taskId,
+        input.providerId,
+        input.modelId,
+        input.operation,
+        input.status,
+        input.errorCode ?? null,
+        input.httpStatus ?? null,
+        input.inputTokens,
+        input.outputTokens,
+        input.totalTokens,
+        input.durationMs,
+        input.isFixture,
+        input.blockedProvider,
+        JSON.stringify(redactSensitiveData(input.details ?? {}))
+      ]
+    );
+    return mapAiUsageRow(res.rows[0]!);
+  }
+
+  async listAiUsage(limit = 100): Promise<AiUsageRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const res = await this.pool.query(
+      `SELECT * FROM ai_provider_usage ORDER BY recorded_at DESC LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map(mapAiUsageRow);
+  }
+
+  async getAiUsageTotalsSince(
+    sinceIso: string,
+    providerId?: string
+  ): Promise<{ requests: number; tokens: number }> {
+    const res = providerId
+      ? await this.pool.query<{ requests: string; tokens: string }>(
+          `SELECT COUNT(*)::text AS requests, COALESCE(SUM(total_tokens),0)::text AS tokens
+           FROM ai_provider_usage
+           WHERE recorded_at >= $1 AND provider_id = $2 AND is_fixture = FALSE`,
+          [sinceIso, providerId]
+        )
+      : await this.pool.query<{ requests: string; tokens: string }>(
+          `SELECT COUNT(*)::text AS requests, COALESCE(SUM(total_tokens),0)::text AS tokens
+           FROM ai_provider_usage
+           WHERE recorded_at >= $1 AND is_fixture = FALSE`,
+          [sinceIso]
+        );
+    return {
+      requests: Number(res.rows[0]?.requests ?? 0),
+      tokens: Number(res.rows[0]?.tokens ?? 0)
+    };
+  }
+
+  // Phase 4: Research Engine
+  async createResearchSession(input: {
+    userId: string;
+    channelId: string;
+    taskId?: string | null;
+    topic: string;
+    status: ResearchSessionRecord['status'];
+    summary: string;
+    conflicts: string[];
+    facts: string[];
+    interpretations: string[];
+    limitations: string[];
+    providerId?: string | null;
+    modelId?: string | null;
+    isFixture?: boolean;
+    sources: Array<{
+      sourceType: ResearchSourceType;
+      url: string | null;
+      title: string;
+      publishedAt: string | null;
+      retrievedAt: string;
+      contentExcerpt: string;
+      contentSha256: string | null;
+      accessStatus: ResearchSourceRecord['accessStatus'];
+      accessNote: string | null;
+      outdatedFlag: boolean;
+      claims: string[];
+      isUntrustedData: boolean;
+    }>;
+  }): Promise<ResearchSessionRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const sessionId = crypto.randomUUID();
+      const sRes = await client.query(
+        `INSERT INTO research_sessions
+         (id, user_id, channel_id, task_id, topic, status, summary, conflicts_json, facts_json,
+          interpretations_json, limitations_json, provider_id, model_id, is_fixture)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14)
+         RETURNING *`,
+        [
+          sessionId,
+          input.userId,
+          input.channelId,
+          input.taskId ?? null,
+          input.topic,
+          input.status,
+          input.summary,
+          JSON.stringify(input.conflicts),
+          JSON.stringify(input.facts),
+          JSON.stringify(input.interpretations),
+          JSON.stringify(input.limitations),
+          input.providerId ?? null,
+          input.modelId ?? null,
+          Boolean(input.isFixture)
+        ]
+      );
+      const sources: ResearchSourceRecord[] = [];
+      for (const src of input.sources) {
+        const srcRes = await client.query(
+          `INSERT INTO research_sources
+           (id, session_id, source_type, url, title, published_at, retrieved_at, content_excerpt,
+            content_sha256, access_status, access_note, outdated_flag, claims_json, is_untrusted_data)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)
+           RETURNING *`,
+          [
+            crypto.randomUUID(),
+            sessionId,
+            src.sourceType,
+            src.url,
+            src.title,
+            src.publishedAt,
+            src.retrievedAt,
+            src.contentExcerpt,
+            src.contentSha256,
+            src.accessStatus,
+            src.accessNote,
+            src.outdatedFlag,
+            JSON.stringify(src.claims),
+            src.isUntrustedData
+          ]
+        );
+        sources.push(mapResearchSourceRow(srcRes.rows[0]!));
+      }
+      await client.query('COMMIT');
+      return mapResearchSessionRow(sRes.rows[0]!, sources);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listResearchSessions(channelId: string, limit = 30): Promise<ResearchSessionRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    const res = await this.pool.query(
+      `SELECT * FROM research_sessions WHERE channel_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [channelId, safeLimit]
+    );
+    const sessions: ResearchSessionRecord[] = [];
+    for (const row of res.rows) {
+      const srcRes = await this.pool.query(
+        `SELECT * FROM research_sources WHERE session_id = $1 ORDER BY created_at ASC`,
+        [row.id]
+      );
+      sessions.push(mapResearchSessionRow(row, srcRes.rows.map(mapResearchSourceRow)));
+    }
+    return sessions;
+  }
+
+  async getResearchSessionById(channelId: string, sessionId: string): Promise<ResearchSessionRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM research_sessions WHERE id = $1 AND channel_id = $2`,
+      [sessionId, channelId]
+    );
+    if (!res.rows[0]) return null;
+    const srcRes = await this.pool.query(
+      `SELECT * FROM research_sources WHERE session_id = $1 ORDER BY created_at ASC`,
+      [sessionId]
+    );
+    return mapResearchSessionRow(res.rows[0], srcRes.rows.map(mapResearchSourceRow));
+  }
+
+  // Phase 4: Content Candidates
+  async createContentCandidate(input: {
+    channelId: string;
+    researchSessionId: string | null;
+    ideaId?: string | null;
+    title: string;
+    mainAngle: string;
+    viewerBenefit: string;
+    intendedAudience: string;
+    researchRequirements: string[];
+    supportingReferences: string[];
+    estimatedComplexity: 'low' | 'medium' | 'high';
+    recommendedDurationSec: number;
+    duplicateCheck: Record<string, unknown>;
+    confidence: number;
+    selectionExplanation: string;
+    rankingScore: number;
+    status?: ContentCandidateStatus;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<ContentCandidateRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO content_candidates
+       (id, channel_id, research_session_id, idea_id, title, main_angle, viewer_benefit, intended_audience,
+        research_requirements_json, supporting_references_json, estimated_complexity, recommended_duration_sec,
+        duplicate_check_json, confidence, selection_explanation, ranking_score, status, provider_id, model_id, is_fixture)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.channelId,
+        input.researchSessionId,
+        input.ideaId ?? null,
+        input.title,
+        input.mainAngle,
+        input.viewerBenefit,
+        input.intendedAudience,
+        JSON.stringify(input.researchRequirements),
+        JSON.stringify(input.supportingReferences),
+        input.estimatedComplexity,
+        input.recommendedDurationSec,
+        JSON.stringify(input.duplicateCheck),
+        input.confidence,
+        input.selectionExplanation,
+        input.rankingScore,
+        input.status ?? 'candidate',
+        input.providerId,
+        input.modelId,
+        input.isFixture
+      ]
+    );
+    return mapContentCandidateRow(res.rows[0]!);
+  }
+
+  async listContentCandidates(
+    channelId: string,
+    statusFilter?: ContentCandidateStatus
+  ): Promise<ContentCandidateRecord[]> {
+    const res = statusFilter
+      ? await this.pool.query(
+          `SELECT * FROM content_candidates WHERE channel_id = $1 AND status = $2
+           ORDER BY ranking_score DESC, created_at DESC LIMIT 100`,
+          [channelId, statusFilter]
+        )
+      : await this.pool.query(
+          `SELECT * FROM content_candidates WHERE channel_id = $1
+           ORDER BY ranking_score DESC, created_at DESC LIMIT 100`,
+          [channelId]
+        );
+    return res.rows.map(mapContentCandidateRow);
+  }
+
+  async getContentCandidateById(channelId: string, candidateId: string): Promise<ContentCandidateRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM content_candidates WHERE id = $1 AND channel_id = $2`,
+      [candidateId, channelId]
+    );
+    return res.rows[0] ? mapContentCandidateRow(res.rows[0]) : null;
+  }
+
+  async updateContentCandidate(
+    channelId: string,
+    candidateId: string,
+    updates: Partial<{
+      title: string;
+      mainAngle: string;
+      viewerBenefit: string;
+      intendedAudience: string;
+      recommendedDurationSec: number;
+      status: ContentCandidateStatus;
+      ideaId: string | null;
+      duplicateCheck: Record<string, unknown>;
+    }>
+  ): Promise<ContentCandidateRecord | null> {
+    const existing = await this.getContentCandidateById(channelId, candidateId);
+    if (!existing) return null;
+    const res = await this.pool.query(
+      `UPDATE content_candidates
+       SET title = $1, main_angle = $2, viewer_benefit = $3, intended_audience = $4,
+           recommended_duration_sec = $5, status = $6, idea_id = $7,
+           duplicate_check_json = $8::jsonb, updated_at = NOW()
+       WHERE id = $9 AND channel_id = $10
+       RETURNING *`,
+      [
+        updates.title ?? existing.title,
+        updates.mainAngle ?? existing.mainAngle,
+        updates.viewerBenefit ?? existing.viewerBenefit,
+        updates.intendedAudience ?? existing.intendedAudience,
+        updates.recommendedDurationSec ?? existing.recommendedDurationSec,
+        updates.status ?? existing.status,
+        updates.ideaId === undefined ? existing.ideaId : updates.ideaId,
+        JSON.stringify(updates.duplicateCheck ?? existing.duplicateCheck),
+        candidateId,
+        channelId
+      ]
+    );
+    return res.rows[0] ? mapContentCandidateRow(res.rows[0]) : null;
+  }
+
+  // Phase 4: Video Projects, Scripts, Storyboards, Claims & Generation History
+  async createVideoProject(input: {
+    channelId: string;
+    ideaId?: string | null;
+    title: string;
+    durationSec: number;
+    format: VideoFormat;
+    status?: string;
+  }): Promise<VideoProjectRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO video_projects (id, channel_id, idea_id, title, duration_sec, format, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.channelId,
+        input.ideaId ?? null,
+        input.title,
+        input.durationSec,
+        input.format,
+        input.status ?? 'draft'
+      ]
+    );
+    return mapVideoProjectRow(res.rows[0]!);
+  }
+
+  async listVideoProjects(channelId: string): Promise<VideoProjectRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM video_projects WHERE channel_id = $1 ORDER BY updated_at DESC LIMIT 100`,
+      [channelId]
+    );
+    return res.rows.map(mapVideoProjectRow);
+  }
+
+  async getVideoProjectById(userId: string, projectId: string): Promise<VideoProjectRecord | null> {
+    const res = await this.pool.query(
+      `SELECT vp.* FROM video_projects vp
+       INNER JOIN youtube_channels yc ON yc.id = vp.channel_id
+       WHERE vp.id = $1 AND yc.user_id = $2`,
+      [projectId, userId]
+    );
+    return res.rows[0] ? mapVideoProjectRow(res.rows[0]) : null;
+  }
+
+  async updateVideoProjectStatus(projectId: string, status: string): Promise<void> {
+    await this.pool.query(`UPDATE video_projects SET status = $1, updated_at = NOW() WHERE id = $2`, [
+      status,
+      projectId
+    ]);
+  }
+
+  async createScriptVersion(input: {
+    projectId: string;
+    channelId: string;
+    status?: 'draft' | 'approved' | 'superseded';
+    language: string;
+    title: string;
+    hook: string;
+    sections: ScriptSection[];
+    fullText: string;
+    wordCount: number;
+    estimatedDurationSec: number;
+    providerId: string | null;
+    modelId: string | null;
+    skillId: string | null;
+    isFixture: boolean;
+    notes: string | null;
+  }): Promise<ScriptVersionRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT id FROM video_projects WHERE id = $1 FOR UPDATE`, [input.projectId]);
+      const verRes = await client.query<{ next_ver: number }>(
+        `SELECT COALESCE(MAX(version_number), 0) + 1 AS next_ver FROM script_versions WHERE project_id = $1`,
+        [input.projectId]
+      );
+      const versionNumber = Number(verRes.rows[0]?.next_ver ?? 1);
+      const res = await client.query(
+        `INSERT INTO script_versions
+         (id, project_id, channel_id, version_number, status, language, title, hook, sections_json,
+          full_text, word_count, estimated_duration_sec, provider_id, model_id, skill_id, is_fixture, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.projectId,
+          input.channelId,
+          versionNumber,
+          input.status ?? 'draft',
+          input.language,
+          input.title,
+          input.hook,
+          JSON.stringify(input.sections),
+          input.fullText,
+          input.wordCount,
+          input.estimatedDurationSec,
+          input.providerId,
+          input.modelId,
+          input.skillId,
+          input.isFixture,
+          input.notes
+        ]
+      );
+      await client.query(`UPDATE video_projects SET updated_at = NOW() WHERE id = $1`, [input.projectId]);
+      await client.query('COMMIT');
+      return mapScriptVersionRow(res.rows[0]!);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listScriptVersions(projectId: string): Promise<ScriptVersionRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM script_versions WHERE project_id = $1 ORDER BY version_number DESC`,
+      [projectId]
+    );
+    return res.rows.map(mapScriptVersionRow);
+  }
+
+  async getScriptVersionById(projectId: string, versionId: string): Promise<ScriptVersionRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM script_versions WHERE project_id = $1 AND id = $2`,
+      [projectId, versionId]
+    );
+    return res.rows[0] ? mapScriptVersionRow(res.rows[0]) : null;
+  }
+
+  async approveScriptVersion(projectId: string, versionId: string): Promise<ScriptVersionRecord | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const target = await client.query(
+        `SELECT * FROM script_versions WHERE project_id = $1 AND id = $2 FOR UPDATE`,
+        [projectId, versionId]
+      );
+      if (!target.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      await client.query(
+        `UPDATE script_versions SET status = 'superseded' WHERE project_id = $1 AND status = 'approved' AND id <> $2`,
+        [projectId, versionId]
+      );
+      const updated = await client.query(
+        `UPDATE script_versions SET status = 'approved', approved_at = NOW() WHERE id = $1 RETURNING *`,
+        [versionId]
+      );
+      const mapped = mapScriptVersionRow(updated.rows[0]!);
+      await client.query(
+        `UPDATE video_projects SET script_json = $1::jsonb, title = $2, duration_sec = $3, status = 'script_approved', updated_at = NOW()
+         WHERE id = $4`,
+        [
+          JSON.stringify({ versionId: mapped.id, versionNumber: mapped.versionNumber, title: mapped.title, hook: mapped.hook, sections: mapped.sections }),
+          mapped.title,
+          mapped.estimatedDurationSec,
+          projectId
+        ]
+      );
+      await client.query('COMMIT');
+      return mapped;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async createStoryboard(input: {
+    projectId: string;
+    scriptVersionId: string;
+    channelId: string;
+    scenes: StoryboardScene[];
+    totalEstimatedDurationSec: number;
+    requestedDurationSec: number;
+    durationVariancePct: number;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<StoryboardRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO storyboards
+       (id, project_id, script_version_id, channel_id, scenes_json, total_estimated_duration_sec,
+        requested_duration_sec, duration_variance_pct, provider_id, model_id, is_fixture)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.projectId,
+        input.scriptVersionId,
+        input.channelId,
+        JSON.stringify(input.scenes),
+        input.totalEstimatedDurationSec,
+        input.requestedDurationSec,
+        input.durationVariancePct,
+        input.providerId,
+        input.modelId,
+        input.isFixture
+      ]
+    );
+    await this.pool.query(
+      `UPDATE video_projects SET storyboard_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+      [JSON.stringify(input.scenes), input.projectId]
+    );
+    return mapStoryboardRow(res.rows[0]!);
+  }
+
+  async listStoryboards(projectId: string): Promise<StoryboardRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM storyboards WHERE project_id = $1 ORDER BY created_at DESC`,
+      [projectId]
+    );
+    return res.rows.map(mapStoryboardRow);
+  }
+
+  async replaceClaimVerifications(
+    projectId: string,
+    scriptVersionId: string,
+    claims: Array<{
+      researchSessionId: string | null;
+      claimText: string;
+      supportingSourceId: string | null;
+      supportingSourceUrl: string | null;
+      status: ClaimVerificationStatus;
+      evidenceExcerpt: string | null;
+      verificationMethod: string;
+      resolutionNote: string | null;
+    }>
+  ): Promise<ClaimVerificationRecord[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `DELETE FROM claim_verifications WHERE project_id = $1 AND script_version_id = $2`,
+        [projectId, scriptVersionId]
+      );
+      const saved: ClaimVerificationRecord[] = [];
+      for (const c of claims) {
+        const r = await client.query(
+          `INSERT INTO claim_verifications
+           (id, project_id, script_version_id, research_session_id, claim_text, supporting_source_id,
+            supporting_source_url, status, evidence_excerpt, verification_method, resolution_note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           RETURNING *`,
+          [
+            crypto.randomUUID(),
+            projectId,
+            scriptVersionId,
+            c.researchSessionId,
+            c.claimText,
+            c.supportingSourceId,
+            c.supportingSourceUrl,
+            c.status,
+            c.evidenceExcerpt,
+            c.verificationMethod,
+            c.resolutionNote
+          ]
+        );
+        saved.push(mapClaimVerificationRow(r.rows[0]!));
+      }
+      await client.query('COMMIT');
+      return saved;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listClaimVerifications(
+    projectId: string,
+    scriptVersionId?: string
+  ): Promise<ClaimVerificationRecord[]> {
+    const res = scriptVersionId
+      ? await this.pool.query(
+          `SELECT * FROM claim_verifications WHERE project_id = $1 AND script_version_id = $2 ORDER BY created_at ASC`,
+          [projectId, scriptVersionId]
+        )
+      : await this.pool.query(
+          `SELECT * FROM claim_verifications WHERE project_id = $1 ORDER BY created_at ASC`,
+          [projectId]
+        );
+    return res.rows.map(mapClaimVerificationRow);
+  }
+
+  async updateClaimVerification(
+    projectId: string,
+    claimId: string,
+    updates: { status: ClaimVerificationStatus; resolutionNote: string }
+  ): Promise<ClaimVerificationRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE claim_verifications
+       SET status = $1, resolution_note = $2, updated_at = NOW()
+       WHERE project_id = $3 AND id = $4
+       RETURNING *`,
+      [updates.status, updates.resolutionNote, projectId, claimId]
+    );
+    return res.rows[0] ? mapClaimVerificationRow(res.rows[0]) : null;
+  }
+
+  async recordGenerationHistory(input: {
+    userId: string;
+    channelId: string;
+    projectId?: string | null;
+    taskId?: string | null;
+    operation: string;
+    providerId?: string | null;
+    modelId?: string | null;
+    skillId?: string | null;
+    status: string;
+    isFixture?: boolean;
+    inputSummary?: Record<string, unknown>;
+    outputSummary?: Record<string, unknown>;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  }): Promise<GenerationHistoryRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO generation_history
+       (id, user_id, channel_id, project_id, task_id, operation, provider_id, model_id, skill_id,
+        status, is_fixture, input_summary_json, output_summary_json, error_code, error_message)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.projectId ?? null,
+        input.taskId ?? null,
+        input.operation,
+        input.providerId ?? null,
+        input.modelId ?? null,
+        input.skillId ?? null,
+        input.status,
+        Boolean(input.isFixture),
+        JSON.stringify(redactSensitiveData(input.inputSummary ?? {})),
+        JSON.stringify(redactSensitiveData(input.outputSummary ?? {})),
+        input.errorCode ?? null,
+        input.errorMessage ?? null
+      ]
+    );
+    return mapGenerationHistoryRow(res.rows[0]!);
+  }
+
+  async listGenerationHistory(
+    channelId: string,
+    projectId?: string,
+    limit = 50
+  ): Promise<GenerationHistoryRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const res = projectId
+      ? await this.pool.query(
+          `SELECT * FROM generation_history WHERE channel_id = $1 AND project_id = $2
+           ORDER BY created_at DESC LIMIT $3`,
+          [channelId, projectId, safeLimit]
+        )
+      : await this.pool.query(
+          `SELECT * FROM generation_history WHERE channel_id = $1
+           ORDER BY created_at DESC LIMIT $2`,
+          [channelId, safeLimit]
+        );
+    return res.rows.map(mapGenerationHistoryRow);
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

@@ -6,17 +6,29 @@ import {
   assertValidTaskTransition,
   redactSensitiveData,
   redactString,
+  type AiProviderStateRecord,
+  type AiUsageRecord,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
   type ChannelRecord,
+  type ClaimVerificationRecord,
+  type ClaimVerificationStatus,
   type ConnectionStatus,
+  type ContentCandidateRecord,
+  type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type GenerationHistoryRecord,
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type RefreshTokenStatus,
+  type ResearchSessionRecord,
+  type ResearchSourceRecord,
+  type ResearchSourceType,
+  type ScriptSection,
+  type ScriptVersionRecord,
   type SecurityEventRecord,
   type SkillCategory,
   type SkillChangeEntry,
@@ -28,28 +40,42 @@ import {
   type SkillRecord,
   type SkillSecurityStatus,
   type StorageAssetCategory,
+  type StoryboardRecord,
+  type StoryboardScene,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
   type TopicIdeaRecord,
   type TopicIdeaStatus,
   type UserSummary,
+  type VideoFormat,
+  type VideoProjectRecord,
   type WorkerHeartbeatInput,
   type WorkerHeartbeatRecord
 } from '@autotube/shared';
 import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  mapAiProviderStateRow,
+  mapAiUsageRow,
   mapChannelMemoryRow,
   mapChannelRow,
+  mapClaimVerificationRow,
+  mapContentCandidateRow,
+  mapGenerationHistoryRow,
+  mapResearchSessionRow,
+  mapResearchSourceRow,
+  mapScriptVersionRow,
   mapSecurityEventRow,
   mapSkillExecutionRow,
   mapSkillRow,
   mapStorageObjectRow,
+  mapStoryboardRow,
   mapTaskEventRow,
   mapTaskRow,
   mapTopicIdeaRow,
   mapUserSummary,
+  mapVideoProjectRow,
   mapWorkerRow,
   mergeChannelConfigInput,
   parseJsonColumn,
@@ -298,6 +324,188 @@ CREATE TABLE IF NOT EXISTS skill_executions (
   output_json TEXT NOT NULL DEFAULT '{}',
   error_message TEXT,
   executed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS video_projects (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  idea_id TEXT REFERENCES content_ideas(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  script_json TEXT NOT NULL DEFAULT '{}',
+  storyboard_json TEXT NOT NULL DEFAULT '[]',
+  duration_sec INTEGER NOT NULL DEFAULT 0,
+  format TEXT NOT NULL DEFAULT '16:9',
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_provider_state (
+  provider_id TEXT PRIMARY KEY,
+  blocked INTEGER NOT NULL DEFAULT 0,
+  blocked_reason TEXT,
+  consecutive_errors INTEGER NOT NULL DEFAULT 0,
+  last_error_code TEXT,
+  last_error_at TEXT,
+  last_success_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_provider_usage (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  channel_id TEXT REFERENCES youtube_channels(id) ON DELETE SET NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error_code TEXT,
+  http_status INTEGER,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  blocked_provider INTEGER NOT NULL DEFAULT 0,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  topic TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sources_collected',
+  summary TEXT NOT NULL DEFAULT '',
+  conflicts_json TEXT NOT NULL DEFAULT '[]',
+  facts_json TEXT NOT NULL DEFAULT '[]',
+  interpretations_json TEXT NOT NULL DEFAULT '[]',
+  limitations_json TEXT NOT NULL DEFAULT '[]',
+  provider_id TEXT,
+  model_id TEXT,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_sources (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES research_sessions(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL,
+  url TEXT,
+  title TEXT NOT NULL,
+  published_at TEXT,
+  retrieved_at TEXT NOT NULL,
+  content_excerpt TEXT NOT NULL DEFAULT '',
+  content_sha256 TEXT,
+  access_status TEXT NOT NULL,
+  access_note TEXT,
+  outdated_flag INTEGER NOT NULL DEFAULT 0,
+  claims_json TEXT NOT NULL DEFAULT '[]',
+  is_untrusted_data INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS content_candidates (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  research_session_id TEXT REFERENCES research_sessions(id) ON DELETE SET NULL,
+  idea_id TEXT REFERENCES content_ideas(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  main_angle TEXT NOT NULL,
+  viewer_benefit TEXT NOT NULL,
+  intended_audience TEXT NOT NULL,
+  research_requirements_json TEXT NOT NULL DEFAULT '[]',
+  supporting_references_json TEXT NOT NULL DEFAULT '[]',
+  estimated_complexity TEXT NOT NULL DEFAULT 'medium',
+  recommended_duration_sec INTEGER NOT NULL DEFAULT 480,
+  duplicate_check_json TEXT NOT NULL DEFAULT '{}',
+  confidence REAL NOT NULL DEFAULT 0.5,
+  selection_explanation TEXT NOT NULL,
+  ranking_score REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'candidate',
+  provider_id TEXT,
+  model_id TEXT,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS script_versions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  version_number INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  language TEXT NOT NULL DEFAULT 'English',
+  title TEXT NOT NULL,
+  hook TEXT NOT NULL DEFAULT '',
+  sections_json TEXT NOT NULL DEFAULT '[]',
+  full_text TEXT NOT NULL DEFAULT '',
+  word_count INTEGER NOT NULL DEFAULT 0,
+  estimated_duration_sec INTEGER NOT NULL DEFAULT 0,
+  provider_id TEXT,
+  model_id TEXT,
+  skill_id TEXT REFERENCES ai_skills(id) ON DELETE SET NULL,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  approved_at TEXT,
+  UNIQUE (project_id, version_number)
+);
+
+CREATE TABLE IF NOT EXISTS storyboards (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  script_version_id TEXT NOT NULL REFERENCES script_versions(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  scenes_json TEXT NOT NULL DEFAULT '[]',
+  total_estimated_duration_sec INTEGER NOT NULL DEFAULT 0,
+  requested_duration_sec INTEGER NOT NULL DEFAULT 0,
+  duration_variance_pct REAL NOT NULL DEFAULT 0,
+  provider_id TEXT,
+  model_id TEXT,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS claim_verifications (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  script_version_id TEXT NOT NULL REFERENCES script_versions(id) ON DELETE CASCADE,
+  research_session_id TEXT REFERENCES research_sessions(id) ON DELETE SET NULL,
+  claim_text TEXT NOT NULL,
+  supporting_source_id TEXT REFERENCES research_sources(id) ON DELETE SET NULL,
+  supporting_source_url TEXT,
+  status TEXT NOT NULL DEFAULT 'missing_evidence',
+  evidence_excerpt TEXT,
+  verification_method TEXT NOT NULL DEFAULT 'deterministic_source_overlap',
+  resolution_note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS generation_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES video_projects(id) ON DELETE SET NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  operation TEXT NOT NULL,
+  provider_id TEXT,
+  model_id TEXT,
+  skill_id TEXT REFERENCES ai_skills(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  is_fixture INTEGER NOT NULL DEFAULT 0,
+  input_summary_json TEXT NOT NULL DEFAULT '{}',
+  output_summary_json TEXT NOT NULL DEFAULT '{}',
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL
 );
 `;
 
@@ -1778,6 +1986,812 @@ export class SqliteDevRepository implements StorageRepository {
             .all(safeLimit)
     ) as Record<string, unknown>[];
     return rows.map(mapSkillExecutionRow);
+  }
+
+  // Phase 4: AI Provider Governance
+  async getAiProviderState(providerId: string): Promise<AiProviderStateRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM ai_provider_state WHERE provider_id = ?`)
+      .get(providerId) as Record<string, unknown> | undefined;
+    return row ? mapAiProviderStateRow(row) : null;
+  }
+
+  async listAiProviderStates(): Promise<AiProviderStateRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM ai_provider_state ORDER BY provider_id ASC`)
+      .all() as Record<string, unknown>[];
+    return rows.map(mapAiProviderStateRow);
+  }
+
+  async recordAiProviderOutcome(input: {
+    providerId: string;
+    succeeded: boolean;
+    errorCode?: string | null;
+    blockProvider?: boolean;
+    blockedReason?: string | null;
+  }): Promise<AiProviderStateRecord> {
+    const now = new Date().toISOString();
+    const db = this.getDb();
+    const existing = await this.getAiProviderState(input.providerId);
+
+    if (!existing) {
+      db.prepare(
+        `INSERT INTO ai_provider_state
+         (provider_id, blocked, blocked_reason, consecutive_errors, last_error_code, last_error_at, last_success_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        input.providerId,
+        !input.succeeded && input.blockProvider ? 1 : 0,
+        !input.succeeded && input.blockProvider ? (input.blockedReason ?? null) : null,
+        input.succeeded ? 0 : 1,
+        input.succeeded ? null : (input.errorCode ?? null),
+        input.succeeded ? null : now,
+        input.succeeded ? now : null,
+        now
+      );
+    } else if (input.succeeded) {
+      db.prepare(
+        `UPDATE ai_provider_state
+         SET consecutive_errors = 0, last_success_at = ?, updated_at = ?
+         WHERE provider_id = ?`
+      ).run(now, now, input.providerId);
+    } else {
+      const nextBlocked = existing.blocked || Boolean(input.blockProvider);
+      const nextReason = input.blockProvider
+        ? (input.blockedReason ?? existing.blockedReason)
+        : existing.blockedReason;
+      db.prepare(
+        `UPDATE ai_provider_state
+         SET blocked = ?, blocked_reason = ?, consecutive_errors = ?, last_error_code = ?, last_error_at = ?, updated_at = ?
+         WHERE provider_id = ?`
+      ).run(
+        nextBlocked ? 1 : 0,
+        nextReason,
+        existing.consecutiveErrors + 1,
+        input.errorCode ?? null,
+        now,
+        now,
+        input.providerId
+      );
+    }
+    return (await this.getAiProviderState(input.providerId))!;
+  }
+
+  async clearAiProviderBlock(providerId: string): Promise<AiProviderStateRecord | null> {
+    const existing = await this.getAiProviderState(providerId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `UPDATE ai_provider_state SET blocked = 0, blocked_reason = NULL, consecutive_errors = 0, updated_at = ? WHERE provider_id = ?`
+      )
+      .run(now, providerId);
+    return this.getAiProviderState(providerId);
+  }
+
+  async recordAiUsage(input: {
+    userId: string | null;
+    channelId: string | null;
+    taskId: string | null;
+    providerId: string;
+    modelId: string;
+    operation: string;
+    status: string;
+    errorCode?: string | null;
+    httpStatus?: number | null;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    durationMs: number;
+    isFixture: boolean;
+    blockedProvider: boolean;
+    details?: Record<string, unknown>;
+  }): Promise<AiUsageRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO ai_provider_usage
+         (id, user_id, channel_id, task_id, provider_id, model_id, operation, status, error_code, http_status,
+          input_tokens, output_tokens, total_tokens, duration_ms, is_fixture, blocked_provider, details_json, recorded_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.taskId,
+        input.providerId,
+        input.modelId,
+        input.operation,
+        input.status,
+        input.errorCode ?? null,
+        input.httpStatus ?? null,
+        input.inputTokens,
+        input.outputTokens,
+        input.totalTokens,
+        input.durationMs,
+        input.isFixture ? 1 : 0,
+        input.blockedProvider ? 1 : 0,
+        JSON.stringify(redactSensitiveData(input.details ?? {})),
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM ai_provider_usage WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapAiUsageRow(row);
+  }
+
+  async listAiUsage(limit = 100): Promise<AiUsageRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM ai_provider_usage ORDER BY recorded_at DESC LIMIT ?`)
+      .all(safeLimit) as Record<string, unknown>[];
+    return rows.map(mapAiUsageRow);
+  }
+
+  async getAiUsageTotalsSince(
+    sinceIso: string,
+    providerId?: string
+  ): Promise<{ requests: number; tokens: number }> {
+    const row = (
+      providerId
+        ? this.getDb()
+            .prepare(
+              `SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens
+               FROM ai_provider_usage
+               WHERE recorded_at >= ? AND provider_id = ? AND is_fixture = 0`
+            )
+            .get(sinceIso, providerId)
+        : this.getDb()
+            .prepare(
+              `SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens
+               FROM ai_provider_usage
+               WHERE recorded_at >= ? AND is_fixture = 0`
+            )
+            .get(sinceIso)
+    ) as { requests?: number; tokens?: number } | undefined;
+    return {
+      requests: Number(row?.requests ?? 0),
+      tokens: Number(row?.tokens ?? 0)
+    };
+  }
+
+  // Phase 4: Research Engine
+  async createResearchSession(input: {
+    userId: string;
+    channelId: string;
+    taskId?: string | null;
+    topic: string;
+    status: ResearchSessionRecord['status'];
+    summary: string;
+    conflicts: string[];
+    facts: string[];
+    interpretations: string[];
+    limitations: string[];
+    providerId?: string | null;
+    modelId?: string | null;
+    isFixture?: boolean;
+    sources: Array<{
+      sourceType: ResearchSourceType;
+      url: string | null;
+      title: string;
+      publishedAt: string | null;
+      retrievedAt: string;
+      contentExcerpt: string;
+      contentSha256: string | null;
+      accessStatus: ResearchSourceRecord['accessStatus'];
+      accessNote: string | null;
+      outdatedFlag: boolean;
+      claims: string[];
+      isUntrustedData: boolean;
+    }>;
+  }): Promise<ResearchSessionRecord> {
+    const db = this.getDb();
+    const sessionId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT INTO research_sessions
+         (id, user_id, channel_id, task_id, topic, status, summary, conflicts_json, facts_json,
+          interpretations_json, limitations_json, provider_id, model_id, is_fixture, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(
+        sessionId,
+        input.userId,
+        input.channelId,
+        input.taskId ?? null,
+        input.topic,
+        input.status,
+        input.summary,
+        JSON.stringify(input.conflicts),
+        JSON.stringify(input.facts),
+        JSON.stringify(input.interpretations),
+        JSON.stringify(input.limitations),
+        input.providerId ?? null,
+        input.modelId ?? null,
+        input.isFixture ? 1 : 0,
+        now,
+        now
+      );
+      const insertSrc = db.prepare(
+        `INSERT INTO research_sources
+         (id, session_id, source_type, url, title, published_at, retrieved_at, content_excerpt,
+          content_sha256, access_status, access_note, outdated_flag, claims_json, is_untrusted_data, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      );
+      for (const src of input.sources) {
+        insertSrc.run(
+          crypto.randomUUID(),
+          sessionId,
+          src.sourceType,
+          src.url,
+          src.title,
+          src.publishedAt,
+          src.retrievedAt,
+          src.contentExcerpt,
+          src.contentSha256,
+          src.accessStatus,
+          src.accessNote,
+          src.outdatedFlag ? 1 : 0,
+          JSON.stringify(src.claims),
+          src.isUntrustedData ? 1 : 0,
+          now
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return (await this.getResearchSessionById(input.channelId, sessionId))!;
+  }
+
+  async listResearchSessions(channelId: string, limit = 30): Promise<ResearchSessionRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM research_sessions WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(channelId, safeLimit) as Record<string, unknown>[];
+    const srcStmt = this.getDb().prepare(
+      `SELECT * FROM research_sources WHERE session_id = ? ORDER BY created_at ASC`
+    );
+    return rows.map((row) =>
+      mapResearchSessionRow(
+        row,
+        (srcStmt.all(String(row.id)) as Record<string, unknown>[]).map(mapResearchSourceRow)
+      )
+    );
+  }
+
+  async getResearchSessionById(channelId: string, sessionId: string): Promise<ResearchSessionRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM research_sessions WHERE id = ? AND channel_id = ?`)
+      .get(sessionId, channelId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const srcRows = this.getDb()
+      .prepare(`SELECT * FROM research_sources WHERE session_id = ? ORDER BY created_at ASC`)
+      .all(sessionId) as Record<string, unknown>[];
+    return mapResearchSessionRow(row, srcRows.map(mapResearchSourceRow));
+  }
+
+  // Phase 4: Content Candidates
+  async createContentCandidate(input: {
+    channelId: string;
+    researchSessionId: string | null;
+    ideaId?: string | null;
+    title: string;
+    mainAngle: string;
+    viewerBenefit: string;
+    intendedAudience: string;
+    researchRequirements: string[];
+    supportingReferences: string[];
+    estimatedComplexity: 'low' | 'medium' | 'high';
+    recommendedDurationSec: number;
+    duplicateCheck: Record<string, unknown>;
+    confidence: number;
+    selectionExplanation: string;
+    rankingScore: number;
+    status?: ContentCandidateStatus;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<ContentCandidateRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO content_candidates
+         (id, channel_id, research_session_id, idea_id, title, main_angle, viewer_benefit, intended_audience,
+          research_requirements_json, supporting_references_json, estimated_complexity, recommended_duration_sec,
+          duplicate_check_json, confidence, selection_explanation, ranking_score, status, provider_id, model_id,
+          is_fixture, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.channelId,
+        input.researchSessionId,
+        input.ideaId ?? null,
+        input.title,
+        input.mainAngle,
+        input.viewerBenefit,
+        input.intendedAudience,
+        JSON.stringify(input.researchRequirements),
+        JSON.stringify(input.supportingReferences),
+        input.estimatedComplexity,
+        input.recommendedDurationSec,
+        JSON.stringify(input.duplicateCheck),
+        input.confidence,
+        input.selectionExplanation,
+        input.rankingScore,
+        input.status ?? 'candidate',
+        input.providerId,
+        input.modelId,
+        input.isFixture ? 1 : 0,
+        now,
+        now
+      );
+    return (await this.getContentCandidateById(input.channelId, id))!;
+  }
+
+  async listContentCandidates(
+    channelId: string,
+    statusFilter?: ContentCandidateStatus
+  ): Promise<ContentCandidateRecord[]> {
+    const rows = (
+      statusFilter
+        ? this.getDb()
+            .prepare(
+              `SELECT * FROM content_candidates WHERE channel_id = ? AND status = ?
+               ORDER BY ranking_score DESC, created_at DESC LIMIT 100`
+            )
+            .all(channelId, statusFilter)
+        : this.getDb()
+            .prepare(
+              `SELECT * FROM content_candidates WHERE channel_id = ?
+               ORDER BY ranking_score DESC, created_at DESC LIMIT 100`
+            )
+            .all(channelId)
+    ) as Record<string, unknown>[];
+    return rows.map(mapContentCandidateRow);
+  }
+
+  async getContentCandidateById(channelId: string, candidateId: string): Promise<ContentCandidateRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM content_candidates WHERE id = ? AND channel_id = ?`)
+      .get(candidateId, channelId) as Record<string, unknown> | undefined;
+    return row ? mapContentCandidateRow(row) : null;
+  }
+
+  async updateContentCandidate(
+    channelId: string,
+    candidateId: string,
+    updates: Partial<{
+      title: string;
+      mainAngle: string;
+      viewerBenefit: string;
+      intendedAudience: string;
+      recommendedDurationSec: number;
+      status: ContentCandidateStatus;
+      ideaId: string | null;
+      duplicateCheck: Record<string, unknown>;
+    }>
+  ): Promise<ContentCandidateRecord | null> {
+    const existing = await this.getContentCandidateById(channelId, candidateId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `UPDATE content_candidates
+         SET title = ?, main_angle = ?, viewer_benefit = ?, intended_audience = ?,
+             recommended_duration_sec = ?, status = ?, idea_id = ?,
+             duplicate_check_json = ?, updated_at = ?
+         WHERE id = ? AND channel_id = ?`
+      )
+      .run(
+        updates.title ?? existing.title,
+        updates.mainAngle ?? existing.mainAngle,
+        updates.viewerBenefit ?? existing.viewerBenefit,
+        updates.intendedAudience ?? existing.intendedAudience,
+        updates.recommendedDurationSec ?? existing.recommendedDurationSec,
+        updates.status ?? existing.status,
+        updates.ideaId === undefined ? existing.ideaId : updates.ideaId,
+        JSON.stringify(updates.duplicateCheck ?? existing.duplicateCheck),
+        now,
+        candidateId,
+        channelId
+      );
+    return this.getContentCandidateById(channelId, candidateId);
+  }
+
+  // Phase 4: Video Projects, Scripts, Storyboards, Claims & Generation History
+  async createVideoProject(input: {
+    channelId: string;
+    ideaId?: string | null;
+    title: string;
+    durationSec: number;
+    format: VideoFormat;
+    status?: string;
+  }): Promise<VideoProjectRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO video_projects
+         (id, channel_id, idea_id, title, script_json, storyboard_json, duration_sec, format, status, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.channelId,
+        input.ideaId ?? null,
+        input.title,
+        '{}',
+        '[]',
+        input.durationSec,
+        input.format,
+        input.status ?? 'draft',
+        now,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM video_projects WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapVideoProjectRow(row);
+  }
+
+  async listVideoProjects(channelId: string): Promise<VideoProjectRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM video_projects WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 100`)
+      .all(channelId) as Record<string, unknown>[];
+    return rows.map(mapVideoProjectRow);
+  }
+
+  async getVideoProjectById(userId: string, projectId: string): Promise<VideoProjectRecord | null> {
+    const row = this.getDb()
+      .prepare(
+        `SELECT vp.* FROM video_projects vp
+         INNER JOIN youtube_channels yc ON yc.id = vp.channel_id
+         WHERE vp.id = ? AND yc.user_id = ?`
+      )
+      .get(projectId, userId) as Record<string, unknown> | undefined;
+    return row ? mapVideoProjectRow(row) : null;
+  }
+
+  async updateVideoProjectStatus(projectId: string, status: string): Promise<void> {
+    this.getDb()
+      .prepare(`UPDATE video_projects SET status = ?, updated_at = ? WHERE id = ?`)
+      .run(status, new Date().toISOString(), projectId);
+  }
+
+  async createScriptVersion(input: {
+    projectId: string;
+    channelId: string;
+    status?: 'draft' | 'approved' | 'superseded';
+    language: string;
+    title: string;
+    hook: string;
+    sections: ScriptSection[];
+    fullText: string;
+    wordCount: number;
+    estimatedDurationSec: number;
+    providerId: string | null;
+    modelId: string | null;
+    skillId: string | null;
+    isFixture: boolean;
+    notes: string | null;
+  }): Promise<ScriptVersionRecord> {
+    const db = this.getDb();
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const verRow = db
+        .prepare(`SELECT COALESCE(MAX(version_number), 0) + 1 AS next_ver FROM script_versions WHERE project_id = ?`)
+        .get(input.projectId) as { next_ver: number };
+      const versionNumber = Number(verRow?.next_ver ?? 1);
+      db.prepare(
+        `INSERT INTO script_versions
+         (id, project_id, channel_id, version_number, status, language, title, hook, sections_json,
+          full_text, word_count, estimated_duration_sec, provider_id, model_id, skill_id, is_fixture, notes, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).run(
+        id,
+        input.projectId,
+        input.channelId,
+        versionNumber,
+        input.status ?? 'draft',
+        input.language,
+        input.title,
+        input.hook,
+        JSON.stringify(input.sections),
+        input.fullText,
+        input.wordCount,
+        input.estimatedDurationSec,
+        input.providerId,
+        input.modelId,
+        input.skillId,
+        input.isFixture ? 1 : 0,
+        input.notes,
+        now
+      );
+      db.prepare(`UPDATE video_projects SET updated_at = ? WHERE id = ?`).run(now, input.projectId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return (await this.getScriptVersionById(input.projectId, id))!;
+  }
+
+  async listScriptVersions(projectId: string): Promise<ScriptVersionRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM script_versions WHERE project_id = ? ORDER BY version_number DESC`)
+      .all(projectId) as Record<string, unknown>[];
+    return rows.map(mapScriptVersionRow);
+  }
+
+  async getScriptVersionById(projectId: string, versionId: string): Promise<ScriptVersionRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM script_versions WHERE project_id = ? AND id = ?`)
+      .get(projectId, versionId) as Record<string, unknown> | undefined;
+    return row ? mapScriptVersionRow(row) : null;
+  }
+
+  async approveScriptVersion(projectId: string, versionId: string): Promise<ScriptVersionRecord | null> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const target = db
+        .prepare(`SELECT * FROM script_versions WHERE project_id = ? AND id = ?`)
+        .get(projectId, versionId) as Record<string, unknown> | undefined;
+      if (!target) {
+        db.exec('ROLLBACK');
+        return null;
+      }
+      db.prepare(
+        `UPDATE script_versions SET status = 'superseded' WHERE project_id = ? AND status = 'approved' AND id <> ?`
+      ).run(projectId, versionId);
+      db.prepare(`UPDATE script_versions SET status = 'approved', approved_at = ? WHERE id = ?`).run(
+        now,
+        versionId
+      );
+      const updated = db
+        .prepare(`SELECT * FROM script_versions WHERE id = ?`)
+        .get(versionId) as Record<string, unknown>;
+      const mapped = mapScriptVersionRow(updated);
+      db.prepare(
+        `UPDATE video_projects SET script_json = ?, title = ?, duration_sec = ?, status = 'script_approved', updated_at = ?
+         WHERE id = ?`
+      ).run(
+        JSON.stringify({ versionId: mapped.id, versionNumber: mapped.versionNumber, title: mapped.title, hook: mapped.hook, sections: mapped.sections }),
+        mapped.title,
+        mapped.estimatedDurationSec,
+        now,
+        projectId
+      );
+      db.exec('COMMIT');
+      return mapped;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  async createStoryboard(input: {
+    projectId: string;
+    scriptVersionId: string;
+    channelId: string;
+    scenes: StoryboardScene[];
+    totalEstimatedDurationSec: number;
+    requestedDurationSec: number;
+    durationVariancePct: number;
+    providerId: string | null;
+    modelId: string | null;
+    isFixture: boolean;
+  }): Promise<StoryboardRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO storyboards
+         (id, project_id, script_version_id, channel_id, scenes_json, total_estimated_duration_sec,
+          requested_duration_sec, duration_variance_pct, provider_id, model_id, is_fixture, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.projectId,
+        input.scriptVersionId,
+        input.channelId,
+        JSON.stringify(input.scenes),
+        input.totalEstimatedDurationSec,
+        input.requestedDurationSec,
+        input.durationVariancePct,
+        input.providerId,
+        input.modelId,
+        input.isFixture ? 1 : 0,
+        now,
+        now
+      );
+    this.getDb()
+      .prepare(`UPDATE video_projects SET storyboard_json = ?, updated_at = ? WHERE id = ?`)
+      .run(JSON.stringify(input.scenes), now, input.projectId);
+    const row = this.getDb()
+      .prepare(`SELECT * FROM storyboards WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapStoryboardRow(row);
+  }
+
+  async listStoryboards(projectId: string): Promise<StoryboardRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM storyboards WHERE project_id = ? ORDER BY created_at DESC`)
+      .all(projectId) as Record<string, unknown>[];
+    return rows.map(mapStoryboardRow);
+  }
+
+  async replaceClaimVerifications(
+    projectId: string,
+    scriptVersionId: string,
+    claims: Array<{
+      researchSessionId: string | null;
+      claimText: string;
+      supportingSourceId: string | null;
+      supportingSourceUrl: string | null;
+      status: ClaimVerificationStatus;
+      evidenceExcerpt: string | null;
+      verificationMethod: string;
+      resolutionNote: string | null;
+    }>
+  ): Promise<ClaimVerificationRecord[]> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`DELETE FROM claim_verifications WHERE project_id = ? AND script_version_id = ?`).run(
+        projectId,
+        scriptVersionId
+      );
+      const insert = db.prepare(
+        `INSERT INTO claim_verifications
+         (id, project_id, script_version_id, research_session_id, claim_text, supporting_source_id,
+          supporting_source_url, status, evidence_excerpt, verification_method, resolution_note, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      );
+      for (const c of claims) {
+        insert.run(
+          crypto.randomUUID(),
+          projectId,
+          scriptVersionId,
+          c.researchSessionId,
+          c.claimText,
+          c.supportingSourceId,
+          c.supportingSourceUrl,
+          c.status,
+          c.evidenceExcerpt,
+          c.verificationMethod,
+          c.resolutionNote,
+          now,
+          now
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listClaimVerifications(projectId, scriptVersionId);
+  }
+
+  async listClaimVerifications(
+    projectId: string,
+    scriptVersionId?: string
+  ): Promise<ClaimVerificationRecord[]> {
+    const rows = (
+      scriptVersionId
+        ? this.getDb()
+            .prepare(
+              `SELECT * FROM claim_verifications WHERE project_id = ? AND script_version_id = ? ORDER BY created_at ASC`
+            )
+            .all(projectId, scriptVersionId)
+        : this.getDb()
+            .prepare(`SELECT * FROM claim_verifications WHERE project_id = ? ORDER BY created_at ASC`)
+            .all(projectId)
+    ) as Record<string, unknown>[];
+    return rows.map(mapClaimVerificationRow);
+  }
+
+  async updateClaimVerification(
+    projectId: string,
+    claimId: string,
+    updates: { status: ClaimVerificationStatus; resolutionNote: string }
+  ): Promise<ClaimVerificationRecord | null> {
+    const now = new Date().toISOString();
+    const res = this.getDb()
+      .prepare(
+        `UPDATE claim_verifications SET status = ?, resolution_note = ?, updated_at = ? WHERE project_id = ? AND id = ?`
+      )
+      .run(updates.status, updates.resolutionNote, now, projectId, claimId);
+    if (Number(res.changes) === 0) return null;
+    const row = this.getDb()
+      .prepare(`SELECT * FROM claim_verifications WHERE id = ?`)
+      .get(claimId) as Record<string, unknown>;
+    return mapClaimVerificationRow(row);
+  }
+
+  async recordGenerationHistory(input: {
+    userId: string;
+    channelId: string;
+    projectId?: string | null;
+    taskId?: string | null;
+    operation: string;
+    providerId?: string | null;
+    modelId?: string | null;
+    skillId?: string | null;
+    status: string;
+    isFixture?: boolean;
+    inputSummary?: Record<string, unknown>;
+    outputSummary?: Record<string, unknown>;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  }): Promise<GenerationHistoryRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO generation_history
+         (id, user_id, channel_id, project_id, task_id, operation, provider_id, model_id, skill_id,
+          status, is_fixture, input_summary_json, output_summary_json, error_code, error_message, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.projectId ?? null,
+        input.taskId ?? null,
+        input.operation,
+        input.providerId ?? null,
+        input.modelId ?? null,
+        input.skillId ?? null,
+        input.status,
+        input.isFixture ? 1 : 0,
+        JSON.stringify(redactSensitiveData(input.inputSummary ?? {})),
+        JSON.stringify(redactSensitiveData(input.outputSummary ?? {})),
+        input.errorCode ?? null,
+        input.errorMessage ?? null,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM generation_history WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapGenerationHistoryRow(row);
+  }
+
+  async listGenerationHistory(
+    channelId: string,
+    projectId?: string,
+    limit = 50
+  ): Promise<GenerationHistoryRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const rows = (
+      projectId
+        ? this.getDb()
+            .prepare(
+              `SELECT * FROM generation_history WHERE channel_id = ? AND project_id = ?
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(channelId, projectId, safeLimit)
+        : this.getDb()
+            .prepare(
+              `SELECT * FROM generation_history WHERE channel_id = ?
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(channelId, safeLimit)
+    ) as Record<string, unknown>[];
+    return rows.map(mapGenerationHistoryRow);
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

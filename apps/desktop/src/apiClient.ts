@@ -1,21 +1,32 @@
 import type {
   AiProviderStatus,
+  AiUsageRecord,
   ChannelConfigInput,
   ChannelMemoryRecord,
   ChannelRecord,
+  ClaimVerificationRecord,
+  ContentCandidateRecord,
+  ContentCandidateStatus,
   DashboardOverviewResponse,
+  GenerationHistoryRecord,
   HealthStatusResponse,
   MemoryCategory,
   MemoryConfirmationStatus,
+  ResearchSessionRecord,
+  ScriptSection,
+  ScriptVersionRecord,
   SecurityEventRecord,
   SkillCategory,
   SkillExecutionRecord,
   SkillRecord,
+  StoryboardRecord,
   TaskRecord,
   TopicIdeaRecord,
   TopicIdeaStatus,
   TopicSimilarityCheckResult,
   UserSummary,
+  VideoFormat,
+  VideoProjectRecord,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
 
@@ -372,10 +383,174 @@ export const apiClient = {
       inference: {
         status: string;
         providerId: string;
+        modelId?: string;
         isFixture: boolean;
         outputText?: string;
         message?: string;
       };
       execution: SkillExecutionRecord;
-    }>('POST', `/api/v1/skills/${skillId}/execute`, payload)
+    }>('POST', `/api/v1/skills/${skillId}/execute`, payload),
+
+  // Phase 4: AI Provider Gateway & Resource Governance
+  getAiProviders: () =>
+    request<{
+      activeProviderId: string;
+      costPolicy: 'INR_0_FREE_ONLY';
+      limits: NonNullable<AiProviderStatus['limits']>;
+      globalUsage: NonNullable<AiProviderStatus['usage']>;
+      providers: AiProviderStatus[];
+    }>('GET', '/api/v1/ai/providers'),
+
+  listAiUsage: (limit = 50) => request<{ usage: AiUsageRecord[] }>('GET', `/api/v1/ai/usage?limit=${limit}`),
+
+  clearAiProviderBlock: (providerId: string) =>
+    request<{ ok?: boolean }>('POST', `/api/v1/ai/providers/${encodeURIComponent(providerId)}/clear-block`, {}),
+
+  // Phase 4: Research Engine, Content Planner, Scripts, Storyboards & Claims
+  listResearchSessions: (channelId: string) =>
+    request<{ sessions: ResearchSessionRecord[] }>('GET', `/api/v1/content/${channelId}/research`),
+
+  createResearchSession: (
+    channelId: string,
+    payload: {
+      topic: string;
+      sourceUrls: string[];
+      rssFeedUrls: string[];
+      existingReferences: Array<{ title: string; url?: string; excerpt: string; publishedAt?: string }>;
+      synthesizeWithAi: boolean;
+      skillId?: string;
+    }
+  ) =>
+    request<{
+      session: ResearchSessionRecord;
+      synthesisError: { code: string; message: string } | null;
+    }>('POST', `/api/v1/content/${channelId}/research`, payload),
+
+  listContentCandidates: (channelId: string, status?: ContentCandidateStatus) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ candidates: ContentCandidateRecord[] }>(
+      'GET',
+      `/api/v1/content/${channelId}/candidates${qs}`
+    );
+  },
+
+  generateContentCandidates: (
+    channelId: string,
+    payload: {
+      count: number;
+      focusArea?: string;
+      researchSessionId?: string;
+      skillId?: string;
+    }
+  ) =>
+    request<{
+      candidates: ContentCandidateRecord[];
+      providerId: string;
+      modelId: string;
+      isFixture: boolean;
+    }>('POST', `/api/v1/content/${channelId}/candidates/generate`, payload),
+
+  updateContentCandidate: (
+    channelId: string,
+    candidateId: string,
+    payload: {
+      status?: ContentCandidateStatus;
+      overrideDuplicate?: boolean;
+      overrideReason?: string;
+      createProject?: boolean;
+    }
+  ) =>
+    request<{ candidate: ContentCandidateRecord; project: VideoProjectRecord | null }>(
+      'PATCH',
+      `/api/v1/content/${channelId}/candidates/${candidateId}`,
+      payload
+    ),
+
+  listVideoProjects: (channelId: string) =>
+    request<{ projects: VideoProjectRecord[] }>('GET', `/api/v1/content/${channelId}/projects`),
+
+  createVideoProject: (
+    channelId: string,
+    payload: { title: string; durationSec: number; format: VideoFormat }
+  ) => request<{ project: VideoProjectRecord }>('POST', `/api/v1/content/${channelId}/projects`, payload),
+
+  getVideoProjectDetails: (projectId: string) =>
+    request<{
+      project: VideoProjectRecord;
+      scriptVersions: ScriptVersionRecord[];
+      storyboards: StoryboardRecord[];
+      claims: ClaimVerificationRecord[];
+      history: GenerationHistoryRecord[];
+    }>('GET', `/api/v1/content/projects/${projectId}`),
+
+  generateScript: (
+    projectId: string,
+    payload: {
+      language?: string;
+      targetDurationSec?: number;
+      researchSessionId?: string;
+      additionalInstructions?: string;
+      skillId?: string;
+    }
+  ) =>
+    request<{
+      scriptVersion: ScriptVersionRecord;
+      claims: ClaimVerificationRecord[];
+      providerId: string;
+      modelId: string;
+      isFixture: boolean;
+    }>('POST', `/api/v1/content/projects/${projectId}/scripts/generate`, payload),
+
+  regenerateScriptSection: (
+    projectId: string,
+    versionId: string,
+    payload: { sectionId: string; instruction: string; skillId?: string }
+  ) =>
+    request<{ scriptVersion: ScriptVersionRecord; providerId: string; modelId: string; isFixture: boolean }>(
+      'POST',
+      `/api/v1/content/projects/${projectId}/scripts/${versionId}/regenerate-section`,
+      payload
+    ),
+
+  saveManualScriptVersion: (
+    projectId: string,
+    payload: {
+      title: string;
+      language: string;
+      hook: string;
+      sections: ScriptSection[];
+      notes?: string;
+    }
+  ) => request<{ scriptVersion: ScriptVersionRecord }>('POST', `/api/v1/content/projects/${projectId}/scripts`, payload),
+
+  approveScriptVersion: (projectId: string, versionId: string) =>
+    request<{ scriptVersion: ScriptVersionRecord }>(
+      'POST',
+      `/api/v1/content/projects/${projectId}/scripts/${versionId}/approve`,
+      {}
+    ),
+
+  generateStoryboard: (
+    projectId: string,
+    payload: { scriptVersionId: string; requestedDurationSec?: number; skillId?: string }
+  ) =>
+    request<{ storyboard: StoryboardRecord; providerId: string; modelId: string; isFixture: boolean }>(
+      'POST',
+      `/api/v1/content/projects/${projectId}/storyboards/generate`,
+      payload
+    ),
+
+  verifyScriptClaims: (
+    projectId: string,
+    payload: { scriptVersionId: string; researchSessionId?: string }
+  ) => request<{ claims: ClaimVerificationRecord[] }>('POST', `/api/v1/content/projects/${projectId}/claims/verify`, payload),
+
+  updateClaimVerification: (
+    projectId: string,
+    claimId: string,
+    payload: { status: 'qualified' | 'excluded' | 'uncertain' | 'missing_evidence'; resolutionNote: string }
+  ) => request<{ claim: ClaimVerificationRecord }>('PATCH', `/api/v1/content/projects/${projectId}/claims/${claimId}`, payload),
+
+  listGenerationHistory: (channelId: string) =>
+    request<{ history: GenerationHistoryRecord[] }>('GET', `/api/v1/content/${channelId}/history`)
 };

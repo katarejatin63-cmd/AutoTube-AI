@@ -435,6 +435,406 @@ export interface AiProviderStatus {
   configured: boolean;
   costPolicy: 'INR_0_FREE_ONLY';
   mode: 'live_free_api' | 'not_configured' | 'deterministic_test_fixture';
+  modelId?: string | null;
+  freeTierEligible?: boolean;
+  blocked?: boolean;
+  blockedReason?: string | null;
+  dataHandlingNote?: string;
+  rateLimitNote?: string;
+  limits?: {
+    dailyRequestLimit: number;
+    monthlyRequestLimit: number;
+    maxInputChars: number;
+    maxOutputTokens: number;
+    maxJobTokens: number;
+    requestTimeoutMs: number;
+    maxRetries: number;
+  };
+  usage?: {
+    dailyRequestsUsed: number;
+    monthlyRequestsUsed: number;
+    dailyTokensUsed: number;
+    monthlyTokensUsed: number;
+  };
+}
+
+export const AiErrorCodeSchema = z.enum([
+  'AI_PROVIDER_NOT_CONFIGURED',
+  'AI_PROVIDER_QUOTA_EXHAUSTED',
+  'AI_PROVIDER_UNAVAILABLE',
+  'AI_PROVIDER_RATE_LIMITED',
+  'AI_PROVIDER_BILLING_BLOCKED',
+  'AI_PROVIDER_MODEL_REJECTED',
+  'AI_PROVIDER_INVALID_RESPONSE',
+  'AI_PROVIDER_TIMEOUT',
+  'AI_PROVIDER_TOKEN_BUDGET_EXCEEDED',
+  'AI_PROVIDER_UNAUTHORIZED'
+]);
+export type AiErrorCode = z.infer<typeof AiErrorCodeSchema>;
+
+export const AiOperationSchema = z.enum([
+  'skill_execution',
+  'topic_discovery',
+  'research_synthesis',
+  'script_generation',
+  'script_section_regeneration',
+  'storyboard_generation',
+  'claim_verification'
+]);
+export type AiOperation = z.infer<typeof AiOperationSchema>;
+
+export interface AiProviderStateRecord {
+  providerId: string;
+  blocked: boolean;
+  blockedReason: string | null;
+  consecutiveErrors: number;
+  lastErrorCode: string | null;
+  lastErrorAt: string | null;
+  lastSuccessAt: string | null;
+  updatedAt: string;
+}
+
+export interface AiUsageRecord {
+  id: string;
+  userId: string | null;
+  channelId: string | null;
+  taskId: string | null;
+  providerId: string;
+  modelId: string;
+  operation: AiOperation | string;
+  status: string;
+  errorCode: string | null;
+  httpStatus: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  isFixture: boolean;
+  blockedProvider: boolean;
+  details: Record<string, unknown>;
+  recordedAt: string;
+}
+
+export const ResearchSourceTypeSchema = z.enum([
+  'owner_url',
+  'public_website',
+  'rss_feed',
+  'existing_reference'
+]);
+export type ResearchSourceType = z.infer<typeof ResearchSourceTypeSchema>;
+
+export const CreateResearchSessionSchema = z.object({
+  topic: z.string().trim().min(3).max(300),
+  sourceUrls: z.array(z.string().trim().url().max(600)).max(8).default([]),
+  rssFeedUrls: z.array(z.string().trim().url().max(600)).max(4).default([]),
+  existingReferences: z
+    .array(
+      z.object({
+        title: z.string().trim().min(2).max(200),
+        url: z.string().trim().url().max(600).optional(),
+        excerpt: z.string().trim().min(10).max(4000),
+        publishedAt: z.string().trim().max(64).optional()
+      })
+    )
+    .max(8)
+    .default([]),
+  synthesizeWithAi: z.boolean().default(true),
+  skillId: z.string().uuid().optional(),
+  providerId: z.string().trim().min(2).max(80).optional()
+});
+
+export interface ResearchSourceRecord {
+  id: string;
+  sessionId: string;
+  sourceType: ResearchSourceType;
+  url: string | null;
+  title: string;
+  publishedAt: string | null;
+  retrievedAt: string;
+  contentExcerpt: string;
+  contentSha256: string | null;
+  accessStatus: 'accessible' | 'blocked' | 'unreachable' | 'invalid_url' | 'owner_provided';
+  accessNote: string | null;
+  outdatedFlag: boolean;
+  claims: string[];
+  isUntrustedData: boolean;
+  createdAt: string;
+}
+
+export interface ResearchSessionRecord {
+  id: string;
+  userId: string;
+  channelId: string;
+  taskId: string | null;
+  topic: string;
+  status: 'sources_collected' | 'synthesized' | 'partial_sources' | 'blocked';
+  summary: string;
+  conflicts: string[];
+  facts: string[];
+  interpretations: string[];
+  limitations: string[];
+  providerId: string | null;
+  modelId: string | null;
+  isFixture: boolean;
+  sources: ResearchSourceRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const ContentCandidateStatusSchema = z.enum(['candidate', 'approved', 'rejected']);
+export type ContentCandidateStatus = z.infer<typeof ContentCandidateStatusSchema>;
+
+export const GenerateTopicsSchema = z.object({
+  count: z.number().int().min(1).max(8).default(4),
+  focusArea: z.string().trim().max(240).optional(),
+  researchSessionId: z.string().uuid().optional(),
+  skillId: z.string().uuid().optional(),
+  providerId: z.string().trim().min(2).max(80).optional()
+});
+
+export const UpdateContentCandidateSchema = z.object({
+  title: z.string().trim().min(3).max(240).optional(),
+  mainAngle: z.string().trim().min(3).max(500).optional(),
+  viewerBenefit: z.string().trim().min(3).max(400).optional(),
+  intendedAudience: z.string().trim().min(2).max(200).optional(),
+  recommendedDurationSec: z.number().int().min(30).max(3600).optional(),
+  status: ContentCandidateStatusSchema.optional(),
+  overrideDuplicate: z.boolean().default(false),
+  overrideReason: z.string().trim().max(300).optional(),
+  createProject: z.boolean().default(true)
+});
+
+export const GeneratedTopicCandidateItemSchema = z.object({
+  title: z.string().trim().min(5).max(240),
+  mainAngle: z.string().trim().min(5).max(500),
+  viewerBenefit: z.string().trim().min(5).max(400),
+  intendedAudience: z.string().trim().min(2).max(200),
+  researchRequirements: z.array(z.string().trim().min(2).max(240)).max(8).default([]),
+  supportingReferences: z.array(z.string().trim().min(2).max(400)).max(8).default([]),
+  estimatedComplexity: z.enum(['low', 'medium', 'high']).default('medium'),
+  recommendedDurationSec: z.number().int().min(30).max(3600).default(480),
+  confidence: z.number().min(0).max(1).default(0.6),
+  selectionExplanation: z.string().trim().min(5).max(600)
+});
+
+export const GeneratedTopicsEnvelopeSchema = z.object({
+  candidates: z.array(GeneratedTopicCandidateItemSchema).min(1).max(10)
+});
+
+export interface ContentCandidateRecord {
+  id: string;
+  channelId: string;
+  researchSessionId: string | null;
+  ideaId: string | null;
+  title: string;
+  mainAngle: string;
+  viewerBenefit: string;
+  intendedAudience: string;
+  researchRequirements: string[];
+  supportingReferences: string[];
+  estimatedComplexity: 'low' | 'medium' | 'high';
+  recommendedDurationSec: number;
+  duplicateCheck: TopicSimilarityCheckResult | Record<string, unknown>;
+  confidence: number;
+  selectionExplanation: string;
+  rankingScore: number;
+  status: ContentCandidateStatus;
+  providerId: string | null;
+  modelId: string | null;
+  isFixture: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateVideoProjectSchema = z.object({
+  title: z.string().trim().min(3).max(240),
+  ideaId: z.string().uuid().nullable().optional(),
+  researchSessionId: z.string().uuid().nullable().optional(),
+  durationSec: z.number().int().min(30).max(3600).default(480),
+  format: VideoFormatSchema.default('16:9')
+});
+
+export const ScriptSectionSchema = z.object({
+  sectionId: z.string().trim().min(1).max(64),
+  heading: z.string().trim().min(2).max(160),
+  purpose: z.string().trim().min(2).max(120).default('core'),
+  narration: z.string().trim().min(10).max(8000),
+  estimatedDurationSec: z.number().int().min(5).max(1200),
+  sourceReferences: z.array(z.string().trim().max(400)).max(12).default([])
+});
+export type ScriptSection = z.infer<typeof ScriptSectionSchema>;
+
+export const GeneratedScriptPayloadSchema = z.object({
+  title: z.string().trim().min(5).max(240),
+  language: z.string().trim().min(2).max(60),
+  hook: z.string().trim().min(10).max(1200),
+  sections: z.array(ScriptSectionSchema).min(2).max(18),
+  claims: z
+    .array(
+      z.object({
+        claimText: z.string().trim().min(5).max(500),
+        citedSourceUrl: z.string().trim().max(600).nullable().optional()
+      })
+    )
+    .max(30)
+    .default([])
+});
+
+export const GenerateScriptSchema = z.object({
+  language: z.string().trim().min(2).max(60).optional(),
+  targetDurationSec: z.number().int().min(30).max(3600).optional(),
+  researchSessionId: z.string().uuid().optional(),
+  additionalInstructions: z.string().trim().max(1000).optional(),
+  skillId: z.string().uuid().optional(),
+  providerId: z.string().trim().min(2).max(80).optional()
+});
+
+export const RegenerateScriptSectionSchema = z.object({
+  sectionId: z.string().trim().min(1).max(64),
+  instruction: z.string().trim().min(3).max(600),
+  skillId: z.string().uuid().optional(),
+  providerId: z.string().trim().min(2).max(80).optional()
+});
+
+export const SaveScriptVersionSchema = z.object({
+  title: z.string().trim().min(3).max(240),
+  language: z.string().trim().min(2).max(60).default('English'),
+  hook: z.string().trim().min(3).max(1200),
+  sections: z.array(ScriptSectionSchema).min(1).max(24),
+  notes: z.string().trim().max(400).optional()
+});
+
+export const StoryboardSceneSchema = z.object({
+  sceneId: z.string().trim().min(1).max(64),
+  sceneTitle: z.string().trim().min(2).max(160),
+  narration: z.string().trim().min(5).max(4000),
+  estimatedDurationSec: z.number().int().min(3).max(600),
+  visualDescription: z.string().trim().min(10).max(1000),
+  onScreenText: z.string().trim().max(160).nullable().default(null),
+  transitionSuggestion: z.string().trim().min(2).max(80).default('crossfade'),
+  sourceReferences: z.array(z.string().trim().max(400)).max(10).default([]),
+  requiredAssetTypes: z
+    .array(z.enum(['illustration', 'diagram', 'chart', 'stock_image', 'background', 'text_card', 'animation_cue']))
+    .min(1)
+    .max(5)
+    .default(['illustration'])
+});
+export type StoryboardScene = z.infer<typeof StoryboardSceneSchema>;
+
+export const StoryboardPayloadSchema = z.object({
+  scenes: z.array(StoryboardSceneSchema).min(1).max(60)
+});
+
+export const GenerateStoryboardSchema = z.object({
+  scriptVersionId: z.string().uuid(),
+  requestedDurationSec: z.number().int().min(30).max(3600).optional(),
+  skillId: z.string().uuid().optional(),
+  providerId: z.string().trim().min(2).max(80).optional()
+});
+
+export const ClaimVerificationStatusSchema = z.enum([
+  'supported',
+  'conflicting',
+  'missing_evidence',
+  'uncertain',
+  'qualified',
+  'excluded'
+]);
+export type ClaimVerificationStatus = z.infer<typeof ClaimVerificationStatusSchema>;
+
+export const VerifyClaimsSchema = z.object({
+  scriptVersionId: z.string().uuid(),
+  researchSessionId: z.string().uuid().optional()
+});
+
+export const UpdateClaimVerificationSchema = z.object({
+  status: z.enum(['qualified', 'excluded', 'uncertain', 'missing_evidence']),
+  resolutionNote: z.string().trim().min(3).max(500)
+});
+
+export interface VideoProjectRecord {
+  id: string;
+  channelId: string;
+  ideaId: string | null;
+  title: string;
+  durationSec: number;
+  format: VideoFormat;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScriptVersionRecord {
+  id: string;
+  projectId: string;
+  channelId: string;
+  versionNumber: number;
+  status: 'draft' | 'approved' | 'superseded';
+  language: string;
+  title: string;
+  hook: string;
+  sections: ScriptSection[];
+  fullText: string;
+  wordCount: number;
+  estimatedDurationSec: number;
+  providerId: string | null;
+  modelId: string | null;
+  skillId: string | null;
+  isFixture: boolean;
+  notes: string | null;
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export interface StoryboardRecord {
+  id: string;
+  projectId: string;
+  scriptVersionId: string;
+  channelId: string;
+  scenes: StoryboardScene[];
+  totalEstimatedDurationSec: number;
+  requestedDurationSec: number;
+  durationVariancePct: number;
+  providerId: string | null;
+  modelId: string | null;
+  isFixture: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClaimVerificationRecord {
+  id: string;
+  projectId: string;
+  scriptVersionId: string;
+  researchSessionId: string | null;
+  claimText: string;
+  supportingSourceId: string | null;
+  supportingSourceUrl: string | null;
+  status: ClaimVerificationStatus;
+  evidenceExcerpt: string | null;
+  verificationMethod: string;
+  resolutionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GenerationHistoryRecord {
+  id: string;
+  userId: string;
+  channelId: string;
+  projectId: string | null;
+  taskId: string | null;
+  operation: string;
+  providerId: string | null;
+  modelId: string | null;
+  skillId: string | null;
+  status: string;
+  isFixture: boolean;
+  inputSummary: Record<string, unknown>;
+  outputSummary: Record<string, unknown>;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
 }
 
 export interface TaskEventRecord {
