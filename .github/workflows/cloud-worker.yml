@@ -34,10 +34,10 @@ jobs:
           node-version: "22"
           cache: "pnpm"
 
-      - name: Install native FFmpeg (No Docker)
+      - name: Install native FFmpeg & Hindi Devanagari Fonts (No Docker)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-noto-core
 
       - name: Install dependencies and build worker
         run: |

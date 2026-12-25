@@ -1,31 +1,15 @@
-# MEDIA_ARCHITECTURE.md — Provider-Independent Media Production Infrastructure (Phase 5A)
+# MEDIA_ARCHITECTURE.md — Media Production & Video Rendering Integration (Phases 5A–6)
 
-**Status:** Implemented and offline/local-verified (`packages/shared/src/media.ts`, `packages/api/src/media/{mediaSecurity,subtitleEngine,providers}.ts`, `packages/api/src/routes/media.ts`, `apps/desktop/src/components/MediaStudioView.tsx`). Cloud remote execution of TTS/image/ASR remains **`BLOCKED`** pending compliant zero-cost providers and remote deployment.
+**Status:** Media asset infrastructure (Phase 5A) and modular FFmpeg rendering/QA engine (Phase 6) implemented and locally verified. Live TTS/image/ASR providers and remote GitHub Actions execution remain **`BLOCKED` / `UNVERIFIED`**.
 
-## 1. Provider Interfaces
-All media production subsystems are decoupled behind typed TypeScript interfaces and Zod schemas:
-- **`VoiceGenerationProvider`** — default: `NullVoiceProvider` (`BLOCKED`, returns `VOICE_PROVIDER_NOT_CONFIGURED`).
-- **`VisualGenerationProvider`** — default: `NullVisualProvider` (`BLOCKED`, returns `VISUAL_PROVIDER_NOT_CONFIGURED`).
-- **`SubtitleProvider`** — ASR default: `NullSubtitleProvider` (`BLOCKED`, `asrPerformed: false`); deterministic script/manual preparer: `DeterministicScriptSubtitleProvider` (`READY`, aligns supplied/storyboard text only — **no ASR**).
-- **`AudioProcessingProvider`** — `LocalAudioProcessingProvider` (`READY`, measures WAV PCM16 header sample rate, channels, duration, and `-16 LUFS` normalization target estimate).
-- **`MediaValidationProvider`** — `LocalMediaValidationProvider` (`READY`, magic-byte sniffing, extension cross-check, image/audio header parsing, strict SVG sanitizer, subtitle timing validation).
+## 1. End-to-End Media Pipeline
+1. **Input Preparation (Phase 5A):** Owner-uploaded WAV/MP3 narration, PNG/JPEG/WebP/SVG visuals, UTF-8 NFC Hindi/English/Hinglish SRT/VTT subtitles, or explicitly labeled `ORIGINAL_FIXTURE` test assets stored via `ArtifactStorageAdapter` (`media_assets` table).
+2. **Manifest Compilation (Phase 6):** `buildServerRenderManifest` validates scene ordering, aspect-ratio compatibility, asset ownership, `validationStatus === 'valid'`, narration presence (unless `allowSilentPreview`), profile resource limits (`ECO` / `STANDARD`), and derives honest `outputOrigin`.
+3. **Cloud Worker Execution (Phase 6):** Worker claims `video_render_jobs`, fetches manifest-scoped assets via `GET /api/v1/workers/render-jobs/:id/assets/:assetId` (no raw storage keys exposed), runs `executeStoryboardRender`, extracts poster PNG, verifies `FFprobeQaReport`, uploads outputs via `/upload-output` with SHA-256 verification, and transitions to `READY` only when QA passes.
+4. **Desktop Preview:** `VideoStudioView` previews rendered MP4 and poster PNG via `desktop:api-request-binary` (`<= 25 MB` safe cap).
 
-Every descriptor specifies `providerId`, `availabilityState`, `supportedFormats`, `supportedLanguagesOrTypes`, `resourceRequirements`, `executionTimeoutMs`, `errorStates`, and `verificationRequirements`.
+## 2. Asset Origin Taxonomy
+`AI_GENERATED` | `OWNER_UPLOADED` | `ORIGINAL_FIXTURE` | `EXTERNAL_LICENSED` | `UNAVAILABLE` (plus `MIXED_SOURCE` on multi-origin rendered MP4s). Synthetic sine tones and fixture MP4s are always `ORIGINAL_FIXTURE`. Poster frames are derived from the rendered video (`isAiThumbnail: false`).
 
-## 2. Asset Origin Taxonomy (Mandatory)
-Every stored media asset carries an explicit `origin`:
-- `AI_GENERATED` — reserved exclusively for verified live AI provider outputs (rejected on manual upload).
-- `OWNER_UPLOADED` — owner-supplied audio, imagery, or subtitle files.
-- `ORIGINAL_FIXTURE` — original synthetic test artifacts generated solely for automated verification (tone WAV explicitly labeled NOT speech, solid-stripe PNG/SVG explicitly labeled test fixture).
-- `EXTERNAL_LICENSED` — licensed third-party assets requiring `license` + SSRF-validated public `sourceUrl`.
-- `UNAVAILABLE` — unconfigured/blocked generation attempts (persisted as `BLOCKED` media jobs, never completed assets).
-
-## 3. Cloud Job State Machine & Storage Integration
-- States: `QUEUED -> PLANNED -> PROCESSING -> VALIDATING -> READY`, plus `FAILED`, `BLOCKED`, `CANCELLED` (`assertValidMediaJobTransition`).
-- Idempotency keys (`UNIQUE (idempotency_key)` on `media_jobs`) prevent duplicate generation requests.
-- `completeLeasedMediaJob` rejects transitioning to `READY` without an existing `validation_status = 'valid'` and `status = 'ready'` `outputAssetId`.
-- Integrated with `ArtifactStorageAdapter` (`local_temp`, `supabase`, `backblaze_b2`) using new categories `audio_asset` (`14d` TTL), `visual_asset` (`30d` TTL), and `subtitle_asset` (`30d` TTL). When free storage quota is reached, requests pause as `BLOCKED` (`429 STORAGE_QUOTA_EXCEEDED`).
-- Desktop Media Studio (`MediaStudioView`) uses `desktop:api-request-binary` (restricted strictly to `GET /api/v1/media/assets/*/content`, max `6 MB`) and authenticated Blob URLs for audio/image previews without exposing bearer tokens or storage credentials to the renderer.
-
-## 4. Scope Boundary
-Full FFmpeg multi-scene MP4 assembly is intentionally deferred to **Phase 6**.
+## 3. Storage Quotas & Categories
+Uses `ArtifactStorageAdapter` categories: `audio_asset` (`14d`), `visual_asset` (`30d`), `subtitle_asset` (`30d`), `rendered_video` (`7d`), `video_preview` (`14d`), `thumbnail` (`30d`). Exhausted quotas or active concurrency limits pause jobs cleanly (`429`, `BLOCKED`).

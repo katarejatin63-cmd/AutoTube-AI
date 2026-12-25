@@ -29,6 +29,7 @@ import { ChannelBrainView } from './components/ChannelBrainView';
 import { ChannelsView } from './components/ChannelsView';
 import { ContentStudioView } from './components/ContentStudioView';
 import { MediaStudioView } from './components/MediaStudioView';
+import { VideoStudioView } from './components/VideoStudioView';
 import { PhaseModuleNotice } from './components/PhaseModuleNotice';
 import { ShieldView } from './components/ShieldView';
 import { SkillsManagerView } from './components/SkillsManagerView';
@@ -44,7 +45,8 @@ const NAV_ITEMS: Array<{
   { id: 'channels', label: 'Connected Channels', icon: Youtube },
   { id: 'channel_brain', label: 'Channel Brain', icon: Brain },
   { id: 'content_planner', label: 'AI Content Studio', icon: Sparkles },
-  { id: 'video_studio', label: 'Media Studio', phaseBadge: 'P5A', icon: Clapperboard },
+  { id: 'media_studio', label: 'Media Studio', phaseBadge: 'P5A', icon: Clapperboard },
+  { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P6', icon: Film },
   { id: 'video_library', label: 'Video Library', phaseBadge: 'P6-7', icon: Film },
   { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar },
   { id: 'automation', label: 'Automation Control', icon: Activity },
@@ -385,8 +387,12 @@ export function App() {
             <ContentStudioView channels={overview?.channels ?? []} />
           )}
 
-          {section === 'video_studio' && (
+          {section === 'media_studio' && (
             <MediaStudioView channels={overview?.channels ?? []} />
+          )}
+
+          {section === 'video_studio' && (
+            <VideoStudioView channels={overview?.channels ?? []} />
           )}
 
           {section === 'video_library' && (

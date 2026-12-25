@@ -14,6 +14,7 @@ import type {
   CreateChannelMemorySchema,
   CreateTaskInput,
   DashboardOverviewResponse,
+  FfprobeQaReport,
   GenerationHistoryRecord,
   MediaAssetOrigin,
   MediaAssetRecord,
@@ -27,6 +28,12 @@ import type {
   MemoryCategory,
   MemoryConfirmationStatus,
   RefreshTokenStatus,
+  RenderFormat,
+  RenderJobRecord,
+  RenderManifest,
+  RenderOutputOrigin,
+  RenderProfileName,
+  RenderResourceUsage,
   ResearchSessionRecord,
   ResearchSourceRecord,
   ResearchSourceType,
@@ -703,6 +710,82 @@ export interface StorageRepository {
     userId: string,
     filters?: { channelId?: string; projectId?: string; limit?: number }
   ): Promise<MediaGenerationHistoryRecord[]>;
+
+  // Phase 6: Cloud FFmpeg Video Render Jobs & QA Verification
+  countActiveRenderJobs(userId: string): Promise<number>;
+  createRenderJob(input: {
+    userId: string;
+    channelId: string;
+    projectId: string;
+    taskId?: string | null;
+    idempotencyKey: string;
+    state: MediaJobState;
+    profile: RenderProfileName;
+    format: RenderFormat;
+    outputOrigin: RenderOutputOrigin;
+    manifest: RenderManifest;
+    inputAssetIds: string[];
+    maxRetries?: number;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    stageLabel?: string;
+  }): Promise<{ job: RenderJobRecord; created: boolean }>;
+  listRenderJobs(
+    userId: string,
+    filters?: { projectId?: string; state?: MediaJobState }
+  ): Promise<RenderJobRecord[]>;
+  getRenderJobById(userId: string, jobId: string): Promise<RenderJobRecord | null>;
+  getRenderJobByIdInternal(jobId: string): Promise<RenderJobRecord | null>;
+  transitionRenderJob(
+    userId: string,
+    jobId: string,
+    nextState: MediaJobState,
+    options: {
+      actor: string;
+      note?: string;
+      stageLabel?: string;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      incrementRetry?: boolean;
+    }
+  ): Promise<RenderJobRecord | null>;
+  reclaimExpiredRenderJobLeases(): Promise<number>;
+  claimNextQueuedRenderJob(workerId: string, leaseSeconds: number): Promise<RenderJobRecord | null>;
+  renewRenderJobLease(
+    jobId: string,
+    workerId: string,
+    leaseSeconds: number,
+    stageLabel?: string
+  ): Promise<
+    | { status: 'updated'; job: RenderJobRecord }
+    | { status: 'not_found' }
+    | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'invalid_state'; currentState: MediaJobState }
+  >;
+  completeLeasedRenderJob(
+    jobId: string,
+    workerId: string,
+    targetState: 'READY' | 'FAILED' | 'BLOCKED',
+    options: {
+      retryable: boolean;
+      outputAssetId?: string | null;
+      previewAssetId?: string | null;
+      thumbnailAssetId?: string | null;
+      subtitleSidecarAssetId?: string | null;
+      outputChecksumSha256?: string | null;
+      ffprobeReport?: FfprobeQaReport | null;
+      resourceUsage?: RenderResourceUsage | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      stageLabel?: string;
+    }
+  ): Promise<
+    | { status: 'updated'; job: RenderJobRecord }
+    | { status: 'not_found' }
+    | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'invalid_state'; currentState: MediaJobState }
+    | { status: 'qa_validation_required'; reason: string }
+  >;
 
   getTaskEvents(taskId: string): Promise<TaskEventRecord[]>;
   getOverviewForUser(userId: string): Promise<DashboardOverviewResponse>;

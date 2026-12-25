@@ -14,6 +14,7 @@ import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { createContentRouter } from './routes/content.js';
 import { createMediaRouter } from './routes/media.js';
+import { createRendersRouter } from './routes/renders.js';
 import { asyncRoute } from './routes/helpers.js';
 import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
@@ -119,8 +120,11 @@ export function createApp({
 
   const defaultJsonParser = express.json({ limit: '100kb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
-    // Allow route-scoped 7 MB limit strictly for authenticated media upload; keep all other endpoints at 100 KB.
-    if (req.path === '/api/v1/media/assets/upload') {
+    // Allow route-scoped caps for media upload (7 MB) & worker render output upload (65 MB); keep global parser at 100 KB.
+    if (
+      req.path === '/api/v1/media/assets/upload' ||
+      /^\/api\/v1\/workers\/render-jobs\/[^/]+\/upload-output$/.test(req.path)
+    ) {
       next();
       return;
     }
@@ -184,7 +188,8 @@ export function createApp({
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
-  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));
+  app.use('/api/v1/renders', createRendersRouter({ repo, logger, storage: storageAdapter }));
+  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger, storageAdapter));
   app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger));
   app.use('/api/v1/shield', createShieldRouter(repo, logger));
 

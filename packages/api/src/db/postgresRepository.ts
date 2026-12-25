@@ -23,6 +23,7 @@ import {
   type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type FfprobeQaReport,
   type GenerationHistoryRecord,
   type MediaAssetOrigin,
   type MediaAssetRecord,
@@ -36,6 +37,12 @@ import {
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type RefreshTokenStatus,
+  type RenderFormat,
+  type RenderJobRecord,
+  type RenderManifest,
+  type RenderOutputOrigin,
+  type RenderProfileName,
+  type RenderResourceUsage,
   type ResearchSessionRecord,
   type ResearchSourceRecord,
   type ResearchSourceType,
@@ -79,6 +86,7 @@ import {
   mapMediaAssetRow,
   mapMediaGenerationHistoryRow,
   mapMediaJobRow,
+  mapRenderJobRow,
   mapResearchSessionRow,
   mapResearchSourceRow,
   mapScriptVersionRow,
@@ -2770,6 +2778,317 @@ export class PostgresRepository implements StorageRepository {
       params
     );
     return res.rows.map(mapMediaGenerationHistoryRow);
+  }
+
+  async countActiveRenderJobs(userId: string): Promise<number> {
+    const res = await this.pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM video_render_jobs WHERE user_id = $1 AND state IN ('QUEUED', 'PLANNED', 'PROCESSING', 'VALIDATING')`,
+      [userId]
+    );
+    return Number(res.rows[0]?.count ?? 0);
+  }
+
+  async createRenderJob(
+    input: Parameters<StorageRepository['createRenderJob']>[0]
+  ): Promise<{ job: RenderJobRecord; created: boolean }> {
+    const existing = await this.pool.query(`SELECT * FROM video_render_jobs WHERE idempotency_key = $1`, [input.idempotencyKey]);
+    if (existing.rows[0]) return { job: mapRenderJobRow(existing.rows[0]), created: false };
+
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const stageLabel = input.stageLabel ?? (input.state === 'BLOCKED' ? 'Blocked' : 'Queued for cloud worker');
+    const history: MediaJobStateHistoryEntry[] = [
+      { from: null, to: input.state, at: now, actor: 'api', note: input.errorMessage ?? stageLabel }
+    ];
+    const res = await this.pool.query(
+      `INSERT INTO video_render_jobs (
+        id, user_id, channel_id, project_id, task_id, idempotency_key, state, profile, format,
+        output_origin, manifest_json, input_asset_ids_json, max_retries, error_code, error_message,
+        state_history_json, is_remote_cloud_verified, stage_label
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14,$15,$16::jsonb,FALSE,$17)
+      RETURNING *`,
+      [
+        id,
+        input.userId,
+        input.channelId,
+        input.projectId,
+        input.taskId ?? null,
+        input.idempotencyKey,
+        input.state,
+        input.profile,
+        input.format,
+        input.outputOrigin,
+        JSON.stringify(input.manifest),
+        JSON.stringify(input.inputAssetIds),
+        input.maxRetries ?? 2,
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        JSON.stringify(history),
+        stageLabel
+      ]
+    );
+    return { job: mapRenderJobRow(res.rows[0]!), created: true };
+  }
+
+  async listRenderJobs(
+    userId: string,
+    filters?: { projectId?: string; state?: MediaJobState }
+  ): Promise<RenderJobRecord[]> {
+    const clauses = ['user_id = $1'];
+    const params: string[] = [userId];
+    if (filters?.projectId) {
+      params.push(filters.projectId);
+      clauses.push(`project_id = $${params.length}`);
+    }
+    if (filters?.state) {
+      params.push(filters.state);
+      clauses.push(`state = $${params.length}`);
+    }
+    const res = await this.pool.query(
+      `SELECT * FROM video_render_jobs WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`,
+      params
+    );
+    return res.rows.map(mapRenderJobRow);
+  }
+
+  async getRenderJobById(userId: string, jobId: string): Promise<RenderJobRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM video_render_jobs WHERE id = $1 AND user_id = $2`, [jobId, userId]);
+    return res.rows[0] ? mapRenderJobRow(res.rows[0]) : null;
+  }
+
+  async getRenderJobByIdInternal(jobId: string): Promise<RenderJobRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM video_render_jobs WHERE id = $1`, [jobId]);
+    return res.rows[0] ? mapRenderJobRow(res.rows[0]) : null;
+  }
+
+  async transitionRenderJob(
+    userId: string,
+    jobId: string,
+    nextState: MediaJobState,
+    options: Parameters<StorageRepository['transitionRenderJob']>[3]
+  ): Promise<RenderJobRecord | null> {
+    const existing = await this.getRenderJobById(userId, jobId);
+    if (!existing) return null;
+    assertValidMediaJobTransition(existing.state, nextState);
+    const now = new Date().toISOString();
+    const history: MediaJobStateHistoryEntry[] = [
+      ...existing.stateHistory,
+      { from: existing.state, to: nextState, at: now, actor: options.actor, note: options.note }
+    ];
+    const res = await this.pool.query(
+      `UPDATE video_render_jobs SET
+        state = $1, retry_count = $2, worker_id = NULL, lease_expires_at = NULL,
+        error_code = $3, error_message = $4, stage_label = $5, state_history_json = $6::jsonb, updated_at = NOW()
+       WHERE id = $7 AND user_id = $8 RETURNING *`,
+      [
+        nextState,
+        options.incrementRetry ? existing.retryCount + 1 : existing.retryCount,
+        options.errorCode !== undefined ? options.errorCode : existing.errorCode,
+        options.errorMessage !== undefined
+          ? options.errorMessage
+            ? redactString(options.errorMessage)
+            : null
+          : existing.errorMessage,
+        options.stageLabel ?? nextState,
+        JSON.stringify(history),
+        jobId,
+        userId
+      ]
+    );
+    return res.rows[0] ? mapRenderJobRow(res.rows[0]) : null;
+  }
+
+  async reclaimExpiredRenderJobLeases(): Promise<number> {
+    const expired = await this.pool.query(
+      `SELECT * FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING') AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()`
+    );
+    let reclaimed = 0;
+    const now = new Date().toISOString();
+    for (const raw of expired.rows) {
+      const job = mapRenderJobRow(raw);
+      const nextRetry = job.retryCount + 1;
+      const nextState: MediaJobState = nextRetry >= job.maxRetries ? 'FAILED' : 'QUEUED';
+      const history: MediaJobStateHistoryEntry[] = [
+        ...job.stateHistory,
+        {
+          from: job.state,
+          to: nextState,
+          at: now,
+          actor: 'lease_reclaimer',
+          note: nextState === 'FAILED' ? 'Render lease expired; max retries reached' : 'Render lease expired; requeued'
+        }
+      ];
+      await this.pool.query(
+        `UPDATE video_render_jobs SET state = $1, retry_count = $2, worker_id = NULL, lease_expires_at = NULL,
+         error_code = 'RENDER_TIMEOUT', error_message = $3, stage_label = $4, state_history_json = $5::jsonb, updated_at = NOW()
+         WHERE id = $6`,
+        [
+          nextState,
+          nextRetry,
+          nextState === 'FAILED' ? 'Render worker lease expired after max retries' : 'Render worker lease expired; requeued',
+          nextState === 'FAILED' ? 'Failed (timeout)' : 'Queued for retry',
+          JSON.stringify(history),
+          job.id
+        ]
+      );
+      reclaimed++;
+    }
+    return reclaimed;
+  }
+
+  async claimNextQueuedRenderJob(workerId: string, leaseSeconds: number): Promise<RenderJobRecord | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const pick = await client.query(
+        `SELECT * FROM video_render_jobs WHERE state = 'QUEUED' ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED`
+      );
+      if (!pick.rows[0]) {
+        await client.query('COMMIT');
+        return null;
+      }
+      const job = mapRenderJobRow(pick.rows[0]);
+      const now = new Date().toISOString();
+      const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+      const history: MediaJobStateHistoryEntry[] = [
+        ...job.stateHistory,
+        { from: 'QUEUED', to: 'PROCESSING', at: now, actor: workerId, note: `Leased for ${leaseSeconds}s` }
+      ];
+      const updated = await client.query(
+        `UPDATE video_render_jobs SET state = 'PROCESSING', worker_id = $1, lease_expires_at = $2,
+         started_at = COALESCE(started_at, NOW()), stage_label = 'Claimed by worker',
+         state_history_json = $3::jsonb, updated_at = NOW() WHERE id = $4 RETURNING *`,
+        [workerId, leaseExpiresAt, JSON.stringify(history), job.id]
+      );
+      await client.query('COMMIT');
+      return mapRenderJobRow(updated.rows[0]!);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async renewRenderJobLease(
+    jobId: string,
+    workerId: string,
+    leaseSeconds: number,
+    stageLabel?: string
+  ) {
+    const job = await this.getRenderJobByIdInternal(jobId);
+    if (!job) return { status: 'not_found' as const };
+    if (job.state !== 'PROCESSING' && job.state !== 'VALIDATING') {
+      return { status: 'invalid_state' as const, currentState: job.state };
+    }
+    if (job.workerId !== workerId) {
+      return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+    const now = new Date().toISOString();
+    const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+    const history: MediaJobStateHistoryEntry[] = stageLabel
+      ? [...job.stateHistory, { from: job.state, to: job.state, at: now, actor: workerId, note: stageLabel }]
+      : job.stateHistory;
+    const res = await this.pool.query(
+      `UPDATE video_render_jobs SET lease_expires_at = $1, stage_label = COALESCE($2, stage_label),
+       state_history_json = $3::jsonb, updated_at = NOW() WHERE id = $4 RETURNING *`,
+      [leaseExpiresAt, stageLabel ?? null, JSON.stringify(history), jobId]
+    );
+    return { status: 'updated' as const, job: mapRenderJobRow(res.rows[0]!) };
+  }
+
+  async completeLeasedRenderJob(
+    jobId: string,
+    workerId: string,
+    targetState: 'READY' | 'FAILED' | 'BLOCKED',
+    options: Parameters<StorageRepository['completeLeasedRenderJob']>[3]
+  ) {
+    const job = await this.getRenderJobByIdInternal(jobId);
+    if (!job) return { status: 'not_found' as const };
+    if (job.state !== 'PROCESSING' && job.state !== 'VALIDATING') {
+      return { status: 'invalid_state' as const, currentState: job.state };
+    }
+    if (job.workerId !== workerId) {
+      return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+
+    let outputStorageObjectId: string | null = job.outputStorageObjectId;
+    let outputObjectKey: string | null = job.outputObjectKey;
+    let verifiedChecksum: string | null = options.outputChecksumSha256 ?? job.outputChecksumSha256;
+
+    if (targetState === 'READY') {
+      if (!options.outputAssetId) {
+        return { status: 'qa_validation_required' as const, reason: 'READY requires an existing outputAssetId' };
+      }
+      if (!options.ffprobeReport || !options.ffprobeReport.passed) {
+        return { status: 'qa_validation_required' as const, reason: 'READY requires a passing FFprobe QA report' };
+      }
+      const asset = await this.getMediaAssetById(job.userId, options.outputAssetId);
+      if (!asset || asset.validationStatus !== 'valid' || asset.status !== 'ready') {
+        return { status: 'qa_validation_required' as const, reason: 'Output asset record missing or not validated' };
+      }
+      if (!options.outputChecksumSha256 || asset.checksumSha256 !== options.outputChecksumSha256) {
+        return { status: 'qa_validation_required' as const, reason: 'Output SHA-256 checksum mismatch' };
+      }
+      outputStorageObjectId = asset.storageObjectId;
+      outputObjectKey = asset.objectKey;
+      verifiedChecksum = asset.checksumSha256;
+    }
+
+    const now = new Date().toISOString();
+    let finalState: MediaJobState = targetState;
+    let nextRetry = job.retryCount;
+    const history: MediaJobStateHistoryEntry[] = [...job.stateHistory];
+
+    if (targetState === 'READY') {
+      history.push({ from: job.state, to: 'VALIDATING', at: now, actor: workerId, note: 'Running FFprobe QA verification' });
+      history.push({ from: 'VALIDATING', to: 'READY', at: now, actor: workerId, note: 'FFprobe QA passed & checksum verified' });
+    } else if (targetState === 'FAILED' && options.retryable && job.retryCount + 1 < job.maxRetries) {
+      nextRetry = job.retryCount + 1;
+      history.push({ from: job.state, to: 'FAILED', at: now, actor: workerId, note: options.errorMessage ?? 'Render failed' });
+      finalState = 'QUEUED';
+      history.push({ from: 'FAILED', to: 'QUEUED', at: now, actor: 'retry_policy', note: `Retry ${nextRetry}/${job.maxRetries}` });
+    } else {
+      if (targetState === 'FAILED') nextRetry = job.retryCount + 1;
+      history.push({ from: job.state, to: targetState, at: now, actor: workerId, note: options.errorMessage ?? targetState });
+    }
+
+    const isRemote =
+      Boolean(options.resourceUsage?.isRemoteCloudExecution) &&
+      options.resourceUsage?.executionEnvironment === 'github-actions-ubuntu-latest';
+    const wallMs = options.resourceUsage?.wallTimeMs ?? (job.startedAt ? Date.now() - Date.parse(job.startedAt) : null);
+
+    const res = await this.pool.query(
+      `UPDATE video_render_jobs SET
+        state = $1, retry_count = $2, lease_expires_at = NULL, completed_at = $3, render_duration_ms = $4,
+        output_asset_id = $5, output_storage_object_id = $6, output_object_key = $7, output_checksum_sha256 = $8,
+        preview_asset_id = $9, thumbnail_asset_id = $10, subtitle_sidecar_asset_id = $11,
+        ffprobe_report_json = $12::jsonb, resource_usage_json = $13::jsonb, error_code = $14, error_message = $15,
+        state_history_json = $16::jsonb, is_remote_cloud_verified = $17, stage_label = $18, updated_at = NOW()
+       WHERE id = $19 RETURNING *`,
+      [
+        finalState,
+        nextRetry,
+        finalState === 'READY' || finalState === 'FAILED' || finalState === 'BLOCKED' ? now : null,
+        wallMs,
+        options.outputAssetId ?? job.outputAssetId,
+        outputStorageObjectId,
+        outputObjectKey,
+        verifiedChecksum,
+        options.previewAssetId ?? job.previewAssetId,
+        options.thumbnailAssetId ?? job.thumbnailAssetId,
+        options.subtitleSidecarAssetId ?? job.subtitleSidecarAssetId,
+        options.ffprobeReport ? JSON.stringify(redactSensitiveData(options.ffprobeReport)) : null,
+        options.resourceUsage ? JSON.stringify(redactSensitiveData(options.resourceUsage)) : null,
+        options.errorCode ?? null,
+        options.errorMessage ? redactString(options.errorMessage) : null,
+        JSON.stringify(history),
+        finalState === 'READY' && isRemote,
+        options.stageLabel ?? (finalState === 'READY' ? 'Completed & FFprobe Verified' : finalState === 'QUEUED' ? 'Queued for retry' : finalState),
+        jobId
+      ]
+    );
+    return { status: 'updated' as const, job: mapRenderJobRow(res.rows[0]!) };
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

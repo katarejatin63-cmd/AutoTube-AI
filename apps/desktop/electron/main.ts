@@ -211,8 +211,8 @@ app.whenReady().then(() => {
       }
       const response = await net.fetch(targetUrl, { method: 'GET', headers });
       const arrayBuf = await response.arrayBuffer();
-      if (arrayBuf.byteLength > 6 * 1024 * 1024) {
-        throw new Error('Preview asset exceeds 6 MB desktop safety limit');
+      if (arrayBuf.byteLength > 25 * 1024 * 1024) {
+        throw new Error('Preview asset exceeds 25 MB desktop safety limit');
       }
       return {
         ok: response.ok,

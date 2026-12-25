@@ -18,7 +18,13 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  RenderFormat,
+  RenderJobRecord,
+  RenderProfileName,
+  RenderProfileSpec,
+  RenderTransition,
   ResearchSessionRecord,
+  SceneMotion,
   ScriptSection,
   ScriptVersionRecord,
   SecurityEventRecord,
@@ -28,6 +34,7 @@ import type {
   StorageUsageSummary,
   StoryboardRecord,
   SubtitleFormat,
+  SubtitleStylePreset,
   SubtitleValidationReport,
   TaskRecord,
   TopicIdeaRecord,
@@ -731,5 +738,79 @@ export const apiClient = {
       bytes,
       text: new TextDecoder('utf-8').decode(bytes)
     };
-  }
+  },
+
+  // Phase 6: Cloud FFmpeg Video Studio & Render Jobs
+  listRenderProfiles: () =>
+    request<{
+      profiles: RenderProfileSpec[];
+      supportedFormats: RenderFormat[];
+      supportedTransitions: RenderTransition[];
+      supportedMotions: SceneMotion[];
+      supportedSubtitleStyles: SubtitleStylePreset[];
+      storage: StorageUsageSummary;
+      policy: Record<string, unknown>;
+    }>('GET', '/api/v1/renders/profiles'),
+
+  listRenderJobs: (projectId?: string) =>
+    request<{ jobs: RenderJobRecord[] }>('GET', `/api/v1/renders/jobs${projectId ? `?projectId=${projectId}` : ''}`),
+
+  getRenderJobDetails: (jobId: string) =>
+    request<{
+      job: RenderJobRecord;
+      outputAsset: MediaAssetRecord | null;
+      thumbnailAsset: MediaAssetRecord | null;
+      subtitleSidecarAsset: MediaAssetRecord | null;
+    }>('GET', `/api/v1/renders/jobs/${jobId}`),
+
+  createRenderJob: (payload: {
+    projectId: string;
+    storyboardId?: string | null;
+    scriptVersionId?: string | null;
+    format: RenderFormat;
+    profile: RenderProfileName;
+    fps: 24 | 25 | 30;
+    scenes: Array<{
+      sceneId: string;
+      order: number;
+      visualAssetId: string;
+      audioAssetId?: string | null;
+      durationSec: number;
+      motion: SceneMotion;
+      onScreenText?: string | null;
+      transition: RenderTransition;
+      transitionDurationSec: number;
+    }>;
+    audio: {
+      allowSilentPreview: boolean;
+      backgroundMusicAssetId?: string | null;
+      backgroundMusicVolume: number;
+      normalizeLoudness: boolean;
+      targetLufs: number;
+      fadeInSec: number;
+      fadeOutSec: number;
+    };
+    subtitles: {
+      subtitleAssetId?: string | null;
+      burnIn: boolean;
+      keepSidecar: boolean;
+      style: SubtitleStylePreset;
+      language: string;
+    };
+    branding: {
+      channelWatermarkText?: string | null;
+      showTitleCard: boolean;
+      accentColorHex: string;
+    };
+    thumbnail: {
+      extractPoster: boolean;
+    };
+    idempotencyKey: string;
+  }) => request<{ job: RenderJobRecord; deduplicated?: boolean }>('POST', '/api/v1/renders/jobs', payload),
+
+  cancelRenderJob: (jobId: string) =>
+    request<{ job: RenderJobRecord }>('POST', `/api/v1/renders/jobs/${jobId}/cancel`, {}),
+
+  retryRenderJob: (jobId: string) =>
+    request<{ job: RenderJobRecord }>('POST', `/api/v1/renders/jobs/${jobId}/retry`, {})
 };

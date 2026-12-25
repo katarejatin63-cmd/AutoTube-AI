@@ -3,6 +3,7 @@ export type NavSection =
   | 'channels'
   | 'channel_brain'
   | 'content_planner'
+  | 'media_studio'
   | 'video_studio'
   | 'video_library'
   | 'calendar'

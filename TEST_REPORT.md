@@ -1,29 +1,37 @@
-# TEST_REPORT.md — Executable Acceptance & Phase 5A Verification Log
+# TEST_REPORT.md — Executable Acceptance & Phase 6 Verification Log
 
 Tests are recorded **only after execution** with exact environment, command, expected outcome, observed output, and limitations.
 
-## Execution Environment (2026-12-25, Phase 5A Post-Edit)
+## Execution Environment (2026-12-25, Phase 6 Post-Edit)
 - **Host OS:** Microsoft Windows 10 (`x64`)
-- **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1`, Electron `36.9.5`
+- **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1-essentials_build-www.gyan.dev`, FFprobe `9.1`, Electron `36.9.5`, Hindi font `Nirmala UI` (`C:\Windows\Fonts\Nirmala.ttf`)
 - **Commands Executed After Final Source Edit:**
-  - `pnpm build` (full 4-package build, unchanged desktop/shared/worker since `task-1279`) — passed (exit `0`, `apps/desktop/dist/assets/index-CofmSliS.js` `376.84 kB` / `376840` bytes, `build:electron` succeeded); `pnpm --filter @autotube/api build` re-run after WebP header fix — passed (exit `0`).
   - `pnpm typecheck` — passed (exit `0`) across `@autotube/shared`, `@autotube/api`, `@autotube/worker`, and `@autotube/desktop` (React + Electron `tsconfig`).
-  - `pnpm test` — passed (**38/38 tests** across `8` files, exit `0`):
-    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed** (`2.59s`).
-    - `@autotube/api`: **31/31 passed** (`6` files, `20.97s`): `api.test.ts` (`7/7`), `youtubeOAuth.test.ts` (`5/5`), `phase3BrainSkills.test.ts` (`6/6`), `phase4ContentEngine.test.ts` (`4/4`), `phase4_1Hardening.test.ts` (`5/5`), `phase5AMedia.test.ts` (`4/4`).
-    - `@autotube/worker` (`src/worker.test.ts`): **4/4 passed** (`11.37s`).
-  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): Cloud API (`sqlite-dev`) `200 ok`, `packages/worker/dist/index.js --once` `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`, `health.ok: true`).
-  - Desktop Bundle Secret Scan (`apps/desktop/dist/assets/index-CofmSliS.js`): `0` real secret values (`AIza...`, `sk-or-v1-...`, `ghp_...`, `github_pat_`, `ya29...`, `1//...`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `WORKER_SHARED_SECRET`, `SCHEDULER_SHARED_SECRET`, `TOKEN_ENCRYPTION_KEY`, `B2_APPLICATION_KEY`, `SUPABASE_SERVICE_ROLE_KEY` absent); only UI label strings (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`).
+  - `pnpm build` — passed (exit `0`, `apps/desktop/dist/assets/index-B9eXGsMC.js` `393.86 kB` / `393863` bytes, `build:electron` succeeded).
+  - `pnpm test` — passed (**43/43 tests** across `10` files, exit `0`):
+    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed** (`3.40s`).
+    - `@autotube/api`: **32/32 passed** (`7` files, `28.69s`): `api.test.ts` (`7`), `youtubeOAuth.test.ts` (`5`), `phase3BrainSkills.test.ts` (`6`), `phase4ContentEngine.test.ts` (`4`), `phase4_1Hardening.test.ts` (`5`), `phase5AMedia.test.ts` (`4`), `phase6RendersApi.test.ts` (`1`).
+    - `@autotube/worker`: **8/8 passed** (`2` files, `22.08s`): `worker.test.ts` (`4`), `phase6Rendering.test.ts` (`4`).
+  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): API health `200 ok` (`sqlite-dev`), `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`, `health.ok: true`).
+  - Desktop Bundle Secret Scan (`apps/desktop/dist/assets/index-B9eXGsMC.js`, `393863` bytes): `0` real secret values; only UI labels (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`).
 
-## Phase 5A Test Matrix (Fixture / Local vs Remote Cloud)
+## Verified Real FFmpeg Render Artifacts (Local Windows `win32-x64-local`, `ORIGINAL_FIXTURE`)
 
-| Test / Requirement | Mode | Status | Observed Evidence & Limitations |
+| Artifact | Format / Profile | Size / SHA-256 | Video / Audio / FPS | Duration & Sync | Subtitles / Visual Verification | FFprobe QA |
+|---|---|---|---|---|---|---|
+| Landscape Hindi MP4 (`verify-l`) | `16:9` `1280×720` (`eco`) | `94,970` bytes / `58af441c5b23f55a93da08d5d34dfbec30c9b335d018389c0ae19b2d6bbd0680` | `h264` / `aac` / `30 fps` (`libx264`, `2` threads, `12,240 ms`) | `4.60s` (`0.00s` drift vs expected `4.60s`, `0.00s` A/V drift) | `bold_box` `ASS` Hindi (`Nirmala UI`), `textfile=` overlay `"AutoTube AI 16:9"`, watermark `"Vigyan Bharat Test"`; **visually inspected** `landscape-poster.png` — Devanagari conjuncts (`नमस्ते! यह ऑटो-ट्यूब हिंदी उपशीर्षक परीक्षण है।`) rendered crisply with zero tofu boxes. | **12/12 PASSED** |
+| Vertical Hindi Shorts MP4 (`verify-v`) | `9:16` `720×1280` (`eco`) | `57,767` bytes / `643045b427d10d69d8abbd99a181573c653403003f1718b2b029aca5eb89b01f` | `h264` / `aac` / `30 fps` (`libx264`, `2` threads, `4,966 ms`) | `2.50s` (`0.00s` drift vs expected `2.50s`, `0.00s` A/V drift) | `shorts_center` `ASS` Hindi (`Nirmala UI`) over non-stretched `1280×720` landscape graphic; **visually inspected** `vertical-poster.png` — centered two-line Devanagari text sharp, zero horizontal stretching. | **12/12 PASSED** |
+
+*(Poster frames were extracted directly from the rendered MP4s and are NOT AI-generated thumbnails. Both artifacts used `ORIGINAL_FIXTURE` sine tones and generated graphics — NOT AI-generated videos or speech.)*
+
+## Phase 6 Test Matrix (Local vs Remote Cloud)
+
+| Test / Requirement | Mode | Status | Evidence & Limitations |
 |---|---|---|---|
-| Null voice, visual & ASR providers return honest `BLOCKED` / `UNAVAILABLE` | Unit + Local API | PASSED | `NullVoiceProvider`, `NullVisualProvider`, `NullSubtitleProvider` return `availabilityState: 'BLOCKED'`; `/voice/requests` & `/visual/requests` return `503` with `BLOCKED` `media_jobs` and `origin: 'UNAVAILABLE'`. `/media/providers` reports `liveVoiceGeneration: 'BLOCKED'`, `liveVisualGeneration: 'BLOCKED'`, `automaticSpeechTranscription: 'BLOCKED'`, `localAssemblyEnabled: false`. |
-| Audio/image header parsing, MIME spoofing, path traversal, SVG sanitizer, size caps, bad `sourceUrl`, metadata redaction & ownership | Unit + Local API | PASSED | Parsed WAV (`22050 Hz`, `1ch`, `pcm_header_scan` LUFS), MP3 (`44100 Hz`, `128 kbps`), PNG (`320×180`), JPEG (`160×90`), WebP VP8L (`200×100`, fixed min header length to `25` bytes). Blocked `../secret.png`, `dir\\evil.wav`, 5 dangerous SVGs (`<script>`, `onload`, `<foreignObject>`, `<!ENTITY`, external `<image href>`), PNG-as-WAV MIME spoof, oversized file, `AI_GENERATED` upload spoof (`400`), `169.254.169.254` `sourceUrl` (`400`), unauthenticated download (`401`), and cross-user lookup (`null`). Clean SVG download served with `nosniff` + `attachment`; `metadata` redacted `AIza...` and `Bearer ...`. |
-| Hindi Unicode Devanagari SRT/VTT prep, parsing, editing & timing validation | Unit + Local API | PASSED | Aligned Hindi (`नमस्ते! आदित्य-L1 ...` -> 3 cues) + English text to UTF-8 NFC SRT & VTT (`containsDevanagari: true`, `asrPerformed: false`); rejected overlapping cues; emitted duration mismatch warning; edited Hindi captions via `PATCH /subtitles/:id` and re-validated cleanly. |
-| Fixture artifacts, worker media-job leases/retries/cancellations, `READY` output check, storage quota pause & DB restart persistence | Local SQLite File + `LocalTempArtifactStorage` | PASSED (Fixture / Local) | Generated labeled `ORIGINAL_FIXTURE` sine-tone WAV (`isSpeech: false`) and PNG graphic; deduplicated repeated `idempotencyKey`; tested worker lease claim -> `403` wrong-worker heartbeat -> `400 MISSING_VALID_OUTPUT` on fake `READY` -> retryable `FAILED` auto-requeue (`retryCount: 1`) -> `CANCELLED`; tiny `10`-byte quota cap paused new job (`429 STORAGE_QUOTA_EXCEEDED`, `state: 'BLOCKED'`); verified persistence across SQLite close & reopen. |
-| Worker `media_voice_job` honest `BLOCKED` gate | Local Mock HTTP Worker Test | PASSED (Local) | `runWorkerCycle` claimed `media_voice_job` and reported `BLOCKED` (`providerConfigured: false`, `cloudGenerationVerified: false`). |
-| Live AI TTS / Image / ASR Generation & Remote Cloud Worker Processing | Live Cloud / External Providers | **`BLOCKED`** | No compliant zero-cost TTS, image, or ASR provider configured and no remote GitHub Actions media worker executed in this offline Windows environment. |
-| Live PostgreSQL Migration `006` Execution | Live PostgreSQL | `REQUIRES AUTHORIZATION` | SQL authored and mirrored in SQLite dev/test; live `DATABASE_URL` is unset locally. |
-| Regression Suite (Phases 0–4.1) | Local Runtime + FFmpeg 9.1 + Mocks/Fixtures | PASSED (`33/33` prior tests) | All `shared`, `api`, `youtubeOAuth`, `phase3`, `phase4`, `phase4_1`, and `worker` tests pass cleanly. |
+| FFmpeg 9.1 capability & Devanagari font probe | Local Windows | PASSED | `libx264`, `aac`, `ass`, `xfade`, `zoompan`, `loudnorm`, `drawtext`, `Nirmala UI` detected. |
+| Landscape `16:9` multi-scene (`zoom_in`, `pan_right`, `crossfade`, `loudnorm`, music mix, watermark, Hindi ASS, poster PNG) | Local FFmpeg 9.1 (`ORIGINAL_FIXTURE`) | PASSED | `phase6Rendering.test.ts` passed (`13.49s`); `isRemoteCloudExecution: false`. |
+| Vertical `9:16` adaptation from `1280×720` source + Hindi `shorts_center` ASS + poster PNG | Local FFmpeg 9.1 (`ORIGINAL_FIXTURE`) | PASSED | `phase6Rendering.test.ts` passed (`4.93s`); exact `720×1280` (`9:16`). |
+| Security: null-byte injection, workspace path traversal & cleanup, missing Hindi font (`HINDI_FONT_UNAVAILABLE`), corrupted MP4 rejection, missing narration, invalid aspect ratio | Local Unit | PASSED | All adversarial cases rejected explicitly. |
+| Render API (`007`), concurrency/quota caps, idempotency, worker lease security, `ASSET_NOT_IN_MANIFEST`, MP4 `ftyp` magic bytes, `QA_VALIDATION_REQUIRED`, retry requeue, cancel & DB restart persistence | Local SQLite + `LocalTempArtifactStorage` | PASSED | `phase6RendersApi.test.ts` passed cleanly (`isRemoteCloudVerified: false`). |
+| Remote GitHub Actions `ubuntu-latest` Cloud Rendering | Remote Cloud | **`UNVERIFIED`** | Workflow updated with `fonts-noto-core`, but remote secrets/storage/DB are unprovisioned locally. |
+| Live AI TTS / Image / ASR / LLM & Live PostgreSQL (`001`–`007`) | External Providers | **`BLOCKED` / `REQUIRES AUTHORIZATION`** | Unconfigured in workspace. |

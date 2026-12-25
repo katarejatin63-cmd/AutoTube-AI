@@ -199,7 +199,8 @@ export const CreateTaskSchema = z.object({
       'synthetic_ffmpeg_test',
       'media_voice_job',
       'media_visual_job',
-      'media_subtitle_job'
+      'media_subtitle_job',
+      'video_render_job'
     ])
     .default('manual'),
   idempotencyKey: z.string().trim().min(4).max(128),

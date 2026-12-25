@@ -12,6 +12,7 @@ import {
   ConnectionStatus,
   ContentCandidateRecord,
   ContentCandidateStatus,
+  type FfprobeQaReport,
   GenerationHistoryRecord,
   type MediaAssetOrigin,
   type MediaAssetRecord,
@@ -28,6 +29,12 @@ import {
   ProfileSource,
   PublishingMode,
   RefreshTokenStatus,
+  type RenderFormat,
+  type RenderJobRecord,
+  type RenderManifest,
+  type RenderOutputOrigin,
+  type RenderProfileName,
+  type RenderResourceUsage,
   ResearchSessionRecord,
   ResearchSourceRecord,
   ResearchSourceType,
@@ -777,6 +784,51 @@ export function mapMediaGenerationHistoryRow(row: Record<string, unknown>): Medi
   };
 }
 
+export function mapRenderJobRow(row: Record<string, unknown>): RenderJobRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    projectId: String(row.project_id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    idempotencyKey: String(row.idempotency_key),
+    state: String(row.state) as MediaJobState,
+    profile: String(row.profile) as RenderProfileName,
+    format: String(row.format) as RenderFormat,
+    outputOrigin: String(row.output_origin) as RenderOutputOrigin,
+    manifest: parseJsonColumn<RenderManifest>(row.manifest_json, {} as RenderManifest),
+    inputAssetIds: parseJsonColumn<string[]>(row.input_asset_ids_json, []),
+    workerId: row.worker_id ? String(row.worker_id) : null,
+    leaseExpiresAt: row.lease_expires_at ? toIsoString(row.lease_expires_at) : null,
+    startedAt: row.started_at ? toIsoString(row.started_at) : null,
+    completedAt: row.completed_at ? toIsoString(row.completed_at) : null,
+    renderDurationMs:
+      row.render_duration_ms !== null && row.render_duration_ms !== undefined ? Number(row.render_duration_ms) : null,
+    outputAssetId: row.output_asset_id ? String(row.output_asset_id) : null,
+    outputStorageObjectId: row.output_storage_object_id ? String(row.output_storage_object_id) : null,
+    outputObjectKey: row.output_object_key ? String(row.output_object_key) : null,
+    outputChecksumSha256: row.output_checksum_sha256 ? String(row.output_checksum_sha256) : null,
+    previewAssetId: row.preview_asset_id ? String(row.preview_asset_id) : null,
+    thumbnailAssetId: row.thumbnail_asset_id ? String(row.thumbnail_asset_id) : null,
+    subtitleSidecarAssetId: row.subtitle_sidecar_asset_id ? String(row.subtitle_sidecar_asset_id) : null,
+    ffprobeReport: row.ffprobe_report_json
+      ? parseJsonColumn<FfprobeQaReport | null>(row.ffprobe_report_json, null)
+      : null,
+    resourceUsage: row.resource_usage_json
+      ? parseJsonColumn<RenderResourceUsage | null>(row.resource_usage_json, null)
+      : null,
+    retryCount: Number(row.retry_count ?? 0),
+    maxRetries: Number(row.max_retries ?? 2),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    stateHistory: parseJsonColumn<MediaJobStateHistoryEntry[]>(row.state_history_json, []),
+    isRemoteCloudVerified: Boolean(row.is_remote_cloud_verified),
+    stageLabel: String(row.stage_label ?? 'Queued'),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
 export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Cloud API & Auth Foundation',
@@ -815,10 +867,10 @@ export const PHASE1_MODULE_STATUSES = [
     note: 'Provider-independent media interfaces, Null TTS/Image/ASR defaults (BLOCKED), magic-byte/SVG security validator, Hindi SRT/VTT prep, storage quotas & worker media jobs.'
   },
   {
-    module: 'FFmpeg Video Assembly & QA Gate',
+    module: 'FFmpeg Video Studio & QA Gate',
     phase: 'Phase 6',
-    status: 'NOT STARTED' as const,
-    note: 'Full cloud FFmpeg 16:9/9:16 composition templates & QA gate planned for Phase 6.'
+    status: 'IMPLEMENTED' as const,
+    note: 'Storyboard-driven 16:9/9:16 FFmpeg rendering (ECO/STANDARD), Hindi ASS subtitles, transitions, audio mix, poster extraction & FFprobe QA gate (remote cloud worker UNVERIFIED).'
   },
   {
     module: 'Publishing & Analytics Intelligence',
