@@ -25,10 +25,11 @@ export function createSchedulerRouter(
     '/tick',
     schedulerAuth,
     asyncRoute(async (req: AuthenticatedRequest, res) => {
-      const [reclaimedTasks, reclaimedMediaCount, reclaimedRenderJobs] = await Promise.all([
+      const [reclaimedTasks, reclaimedMediaCount, reclaimedRenderJobs, reclaimedUploadJobs] = await Promise.all([
         repo.reclaimExpiredLeases(),
         repo.reclaimExpiredMediaJobLeases(),
-        repo.reclaimExpiredRenderJobLeases()
+        repo.reclaimExpiredRenderJobLeases(),
+        repo.reclaimExpiredUploadJobLeases()
       ]);
       for (const renderJob of reclaimedRenderJobs) {
         if (renderJob.state === 'FAILED') {
@@ -37,12 +38,14 @@ export function createSchedulerRouter(
       }
 
       const cleanup = await storage.runCleanup();
-      const [queuedTasksCount, queuedRenderJobsCount] = await Promise.all([
+      const [queuedTasksCount, queuedRenderJobsCount, queuedUploadJobsCount] = await Promise.all([
         repo.countQueuedTasks(),
-        repo.countQueuedRenderJobs()
+        repo.countQueuedRenderJobs(),
+        repo.countQueuedUploadJobs()
       ]);
-      const queuedCount = Math.max(queuedTasksCount, queuedRenderJobsCount);
-      const reclaimedCount = reclaimedTasks.length + reclaimedMediaCount + reclaimedRenderJobs.length;
+      const queuedCount = Math.max(queuedTasksCount, queuedRenderJobsCount, queuedUploadJobsCount);
+      const reclaimedCount =
+        reclaimedTasks.length + reclaimedMediaCount + reclaimedRenderJobs.length + reclaimedUploadJobs.length;
 
       if (queuedCount === 0) {
         res.json({

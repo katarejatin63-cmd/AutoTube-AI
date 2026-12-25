@@ -12,5 +12,7 @@
    - Base64 JSON `/upload-output` (`65 MB` route cap) works for `eco` (`<= 45 MB`), while large `1080p` (`> 65–100 MB`) renders should migrate to direct presigned B2/streaming uploads before heavy production use on Render Free (`512 MB` RAM).
 5. **Local Electron Preview Size Cap (`25 MB`):**
    - `desktop:api-request-binary` caps in-app preview buffering at `25 MB` to protect Electron memory.
-6. **Live Google OAuth 2.0, Semantic Embeddings & Executable Skills:**
-   - `GOOGLE_CLIENT_ID`/`SECRET`/`REDIRECT_URI` remain unconfigured (`REQUIRES AUTHORIZATION`); `SemanticEmbeddingAdapter` remains `NOT_CONFIGURED`; executable third-party GitHub skills remain blocked (`disabled_executable`).
+6. **Live Google OAuth 2.0, Live YouTube Uploading, Semantic Embeddings & Executable Skills:**
+   - `GOOGLE_CLIENT_ID`/`SECRET`/`REDIRECT_URI` remain unconfigured (`REQUIRES AUTHORIZATION`) and `YOUTUBE_LIVE_PUBLISHING_ENABLED=false` by default, keeping live YouTube uploading and publication scheduling disabled until credentials + consent/verification are configured. Apps in Google Testing mode also expire refresh tokens after 7 days (`REAUTHORIZATION_REQUIRED`).
+   - Direct `playlistItems.insert` assignment is safely deferred (stored as `playlistDeferredNote`) because `youtube.upload` scope excludes playlist write permissions.
+   - `SemanticEmbeddingAdapter` remains `NOT_CONFIGURED`; executable third-party GitHub skills remain blocked (`disabled_executable`).

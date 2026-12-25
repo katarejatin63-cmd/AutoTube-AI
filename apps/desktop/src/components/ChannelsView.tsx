@@ -208,19 +208,20 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
     }
   }
 
-  async function handleConnectYoutube(ch: ChannelRecord) {
+  async function handleConnectYoutube(ch: ChannelRecord, includeUploadScope = false) {
     setOauthBusyId(ch.id);
     setError(null);
     setNotice(null);
     try {
       const forceConsent =
+        includeUploadScope ||
         ch.connectionStatus === 'REAUTHORIZATION_REQUIRED' ||
         ch.connectionStatus === 'PERMISSION_DENIED' ||
         ch.refreshTokenStatus !== 'valid';
-      const res = await apiClient.startYoutubeOAuth(ch.id, forceConsent);
+      const res = await apiClient.startYoutubeOAuth(ch.id, forceConsent, includeUploadScope);
       await openExternalOAuthUrl(res.authorizationUrl);
       setNotice(
-        `Opened Google authorization in your browser for "${ch.channelName}". Complete consent there and click Refresh Status once redirected.`
+        `Opened Google authorization (${includeUploadScope ? 'read + upload scopes' : 'read-only scope'}) in your browser for "${ch.channelName}". Complete consent there and click Refresh Status once redirected.`
       );
       await onRefresh();
     } catch (err) {
@@ -424,7 +425,7 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                                   ? 'Open Google OAuth authorization in browser'
                                   : 'Configure GOOGLE_CLIENT_ID / SECRET / REDIRECT_URI on server first'
                               }
-                              onClick={() => void handleConnectYoutube(ch)}
+                              onClick={() => void handleConnectYoutube(ch, false)}
                             >
                               <ExternalLink size={13} />{' '}
                               {ch.connectionStatus === 'REAUTHORIZATION_REQUIRED'
@@ -432,6 +433,17 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                                 : 'Connect YouTube'}
                             </button>
                           )}
+                          {isConnected &&
+                            !ch.grantedScopes.includes('https://www.googleapis.com/auth/youtube.upload') && (
+                              <button
+                                type="button"
+                                className="btn primary"
+                                disabled={isBusy || !oauthStatus?.configured}
+                                onClick={() => void handleConnectYoutube(ch, true)}
+                              >
+                                <ExternalLink size={13} /> Grant Upload Scope
+                              </button>
+                            )}
                           {hasTokens && (
                             <button
                               type="button"

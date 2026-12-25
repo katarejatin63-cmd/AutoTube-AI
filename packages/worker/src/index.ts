@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import type { RenderJobRecord, TaskRecord, WorkerHeartbeatRecord } from '@autotube/shared';
+import type { RenderJobRecord, TaskRecord, WorkerHeartbeatRecord, YoutubeUploadJobRecord } from '@autotube/shared';
 import { probeFfmpegCapabilities } from './rendering/FFmpegExecutor.js';
 import { executeStoryboardRender } from './rendering/RenderOrchestrator.js';
 import { runSyntheticRenderTest } from './syntheticRender.js';
@@ -297,6 +297,25 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
     }
   } catch {
     // Backwards-compatible with older mock task-only test harnesses that return 404 for render-jobs/lease
+  }
+
+  // Check for queued Phase 7 YouTube upload jobs next (if endpoint supported)
+  try {
+    const uploadLease = await workerFetch<{ job: YoutubeUploadJobRecord | null }>(
+      config,
+      '/api/v1/workers/upload-jobs/lease',
+      { workerId, leaseSeconds: Math.max(leaseSeconds, 600) }
+    );
+    if (uploadLease?.job) {
+      const processed = await workerFetch<{ job: YoutubeUploadJobRecord }>(
+        config,
+        `/api/v1/workers/upload-jobs/${uploadLease.job.id}/process`,
+        { workerId, leaseSeconds: Math.max(leaseSeconds, 600) }
+      );
+      return { heartbeat, processedTaskId: uploadLease.job.id, finalState: processed.job.state };
+    }
+  } catch {
+    // Backwards-compatible with older mock harnesses returning 404 for upload-jobs/lease
   }
 
   const { task } = await workerFetch<{ task: TaskRecord | null }>(config, '/api/v1/workers/lease', {

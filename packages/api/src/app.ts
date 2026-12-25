@@ -5,6 +5,7 @@ import { redactString, type HealthStatusResponse } from '@autotube/shared';
 import type { AppConfig } from './config.js';
 import type { StorageRepository } from './db/types.js';
 import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
+import { YouTubeUploadProvider } from './integrations/youtubeUploadProvider.js';
 import { AiProviderGateway } from './ai/aiGateway.js';
 import type { AiInferenceProvider } from './ai/providerAdapter.js';
 import type { DnsLookupFn, ResearchFetchLike } from './research/researchEngine.js';
@@ -14,6 +15,7 @@ import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { createContentRouter } from './routes/content.js';
 import { createMediaRouter } from './routes/media.js';
+import { createPublishingRouter } from './routes/publishing.js';
 import { createRendersRouter } from './routes/renders.js';
 import { asyncRoute } from './routes/helpers.js';
 import { createSchedulerRouter } from './routes/scheduler.js';
@@ -106,7 +108,7 @@ export function createApp({
         callback(new CorsOriginError(origin));
       },
       credentials: false,
-      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
       allowedHeaders: [
         'Content-Type',
         'Authorization',
@@ -175,6 +177,14 @@ export function createApp({
     })
   );
   const storageAdapter = artifactStorage ?? createArtifactStorageAdapter(config, repo);
+  const uploadProvider = new YouTubeUploadProvider({
+    config,
+    repo,
+    logger,
+    storage: storageAdapter,
+    youtubeService,
+    fetchImpl
+  });
   app.use(
     '/api/v1/media',
     createMediaRouter({
@@ -187,9 +197,13 @@ export function createApp({
   );
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
+  app.use(
+    '/api/v1/publishing',
+    createPublishingRouter({ repo, logger, youtubeService, uploadProvider })
+  );
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/renders', createRendersRouter({ repo, logger, storage: storageAdapter }));
-  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger, storageAdapter));
+  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger, storageAdapter, uploadProvider));
   app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger, storageAdapter));
   app.use('/api/v1/shield', createShieldRouter(repo, logger));
 

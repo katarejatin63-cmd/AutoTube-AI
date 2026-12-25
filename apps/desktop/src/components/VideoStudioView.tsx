@@ -484,9 +484,47 @@ export function VideoStudioView({ channels }: VideoStudioViewProps) {
                     <td className="row-actions">
                       <button type="button" className="btn" onClick={() => setSelectedJobId(j.id)}>Details / QA</button>
                       {j.state === 'READY' && (
-                        <button type="button" className="btn primary" onClick={() => { setSelectedJobId(j.id); void handlePreviewCompletedVideo(j); }}>
-                          <Play size={12} /> Preview
-                        </button>
+                        <>
+                          <button type="button" className="btn primary" onClick={() => { setSelectedJobId(j.id); void handlePreviewCompletedVideo(j); }}>
+                            <Play size={12} /> Preview
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busy}
+                            onClick={() => {
+                              setBusy(true);
+                              setError(null);
+                              setNotice(null);
+                              void apiClient
+                                .createUploadJob({
+                                  renderJobId: j.id,
+                                  publishingMode: 'approval',
+                                  metadata: {
+                                    title: `${projects.find((p) => p.id === j.projectId)?.title ?? 'AutoTube Video'} (${j.format})`.slice(0, 100),
+                                    description: 'Prepared from AutoTube Video Studio render.',
+                                    tags: ['autotube'],
+                                    categoryId: '27',
+                                    defaultLanguage: 'hi',
+                                    privacyStatus: 'private',
+                                    timezone: 'Asia/Kolkata',
+                                    thumbnailAssetId: j.thumbnailAssetId,
+                                    madeForKids: false
+                                  },
+                                  idempotencyKey: `vs-pub-${j.id}`
+                                })
+                                .then((res) => {
+                                  setNotice(`Queued in Publishing Calendar (${res.job.state}). Open Publishing Calendar to review & approve.`);
+                                })
+                                .catch((err) => {
+                                  setError(err instanceof Error ? err.message : 'Failed sending to publishing queue');
+                                })
+                                .finally(() => setBusy(false));
+                            }}
+                          >
+                            Send to Publishing
+                          </button>
+                        </>
                       )}
                       {(j.state === 'FAILED' || j.state === 'BLOCKED') && j.retryCount < j.maxRetries && (
                         <button type="button" className="btn" onClick={() => void handleRetry(j.id)}>Retry</button>

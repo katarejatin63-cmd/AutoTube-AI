@@ -2,6 +2,7 @@ import type {
   AiProviderStateRecord,
   AiUsageRecord,
   AudioNormalizationMetadata,
+  AutopilotPolicy,
   ChannelConfigInput,
   ChannelConfigUpdate,
   ChannelMemoryRecord,
@@ -27,6 +28,7 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  PublicationScheduleState,
   RefreshTokenStatus,
   RenderFormat,
   RenderJobRecord,
@@ -58,11 +60,17 @@ import type {
   TaskState,
   TopicIdeaRecord,
   TopicIdeaStatus,
+  UploadJobState,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
   WorkerHeartbeatInput,
-  WorkerHeartbeatRecord
+  WorkerHeartbeatRecord,
+  YoutubeMetadataInput,
+  YoutubePublicationScheduleRecord,
+  YoutubeUploadAttemptRecord,
+  YoutubeUploadEventRecord,
+  YoutubeUploadJobRecord
 } from '@autotube/shared';
 import type { z } from 'zod';
 
@@ -795,4 +803,115 @@ export interface StorageRepository {
 
   getTaskEvents(taskId: string): Promise<TaskEventRecord[]>;
   getOverviewForUser(userId: string): Promise<DashboardOverviewResponse>;
+
+  // Phase 7: YouTube Upload, Publication Scheduling & Autopilot Policies
+  getAutopilotPolicy(userId: string, channelId: string): Promise<AutopilotPolicy | null>;
+  saveAutopilotPolicy(userId: string, channelId: string, policy: AutopilotPolicy): Promise<AutopilotPolicy | null>;
+  getYoutubeQuotaBreakdown(sinceIso: string): Promise<{
+    generalUnitsUsed: number;
+    uploadCallsToday: number;
+    failedUploadAttemptsToday: number;
+  }>;
+  countChannelUploadsSince(channelId: string, sinceIso: string): Promise<number>;
+  countQueuedUploadJobs(): Promise<number>;
+  createYoutubeUploadJob(input: {
+    userId: string;
+    channelId: string;
+    verifiedYoutubeChannelId: string | null;
+    projectId: string;
+    renderJobId: string;
+    outputAssetId: string;
+    thumbnailAssetId: string | null;
+    taskId?: string | null;
+    idempotencyKey: string;
+    state: UploadJobState;
+    publishingMode: 'approval' | 'autopilot';
+    metadata: YoutubeMetadataInput;
+    totalBytes: number;
+    chunkSizeBytes: number;
+    approvedByUserId?: string | null;
+    approvedAt?: string | null;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    note?: string;
+  }): Promise<{ job: YoutubeUploadJobRecord; created: boolean }>;
+  listYoutubeUploadJobs(
+    userId: string,
+    filters?: { channelId?: string; projectId?: string; state?: UploadJobState }
+  ): Promise<YoutubeUploadJobRecord[]>;
+  getYoutubeUploadJobById(userId: string, jobId: string): Promise<YoutubeUploadJobRecord | null>;
+  getYoutubeUploadJobByIdInternal(jobId: string): Promise<YoutubeUploadJobRecord | null>;
+  getYoutubeUploadJobEncryptedSession(jobId: string): Promise<string | null>;
+  updateYoutubeUploadMetadata(
+    userId: string,
+    jobId: string,
+    metadata: YoutubeMetadataInput
+  ): Promise<YoutubeUploadJobRecord | null>;
+  approveYoutubeUploadJob(
+    userId: string,
+    jobId: string,
+    approvedAtIso: string
+  ): Promise<YoutubeUploadJobRecord | null>;
+  transitionYoutubeUploadJob(
+    jobId: string,
+    nextState: UploadJobState,
+    options: {
+      actor: string;
+      note?: string;
+      details?: Record<string, unknown>;
+      youtubeVideoId?: string | null;
+      resumableSessionEncrypted?: string | null;
+      bytesUploaded?: number;
+      totalBytes?: number;
+      chunkSizeBytes?: number;
+      verificationEvidence?: Record<string, unknown> | null;
+      workerId?: string | null;
+      leaseExpiresAt?: string | null;
+      incrementRetry?: boolean;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      paused?: boolean;
+      isLiveYoutubeVerified?: boolean;
+    }
+  ): Promise<YoutubeUploadJobRecord | null>;
+  claimNextQueuedUploadJob(workerId: string, leaseSeconds: number): Promise<YoutubeUploadJobRecord | null>;
+  reclaimExpiredUploadJobLeases(nowIso?: string): Promise<YoutubeUploadJobRecord[]>;
+  recordYoutubeUploadAttempt(input: {
+    uploadJobId: string;
+    attemptNumber: number;
+    workerId?: string | null;
+    totalBytes: number;
+  }): Promise<YoutubeUploadAttemptRecord>;
+  finishYoutubeUploadAttempt(
+    attemptId: string,
+    input: {
+      bytesTransferred: number;
+      httpStatus: number | null;
+      status: 'interrupted' | 'completed' | 'failed';
+      errorCode?: string | null;
+      errorMessage?: string | null;
+    }
+  ): Promise<void>;
+  listYoutubeUploadAttempts(uploadJobId: string): Promise<YoutubeUploadAttemptRecord[]>;
+  listYoutubeUploadEvents(uploadJobId: string): Promise<YoutubeUploadEventRecord[]>;
+  upsertYoutubePublicationSchedule(input: {
+    userId: string;
+    channelId: string;
+    uploadJobId: string;
+    verifiedYoutubeChannelId: string | null;
+    youtubeVideoId: string | null;
+    scheduledDate: string;
+    scheduledTime: string;
+    timezone: string;
+    scheduledUtcAt: string;
+    publicationState: PublicationScheduleState;
+    retryCount?: number;
+    lastCheckedAt?: string | null;
+    verificationNotes?: string | null;
+  }): Promise<YoutubePublicationScheduleRecord>;
+  listYoutubePublicationSchedules(
+    userId: string,
+    filters?: { channelId?: string }
+  ): Promise<YoutubePublicationScheduleRecord[]>;
+  getYoutubePublicationScheduleByUploadJob(uploadJobId: string): Promise<YoutubePublicationScheduleRecord | null>;
 }

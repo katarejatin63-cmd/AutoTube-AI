@@ -5,11 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   assertValidMediaJobTransition,
   assertValidTaskTransition,
+  assertValidUploadJobTransition,
+  AutopilotPolicySchema,
   redactSensitiveData,
   redactString,
   type AiProviderStateRecord,
   type AiUsageRecord,
   type AudioNormalizationMetadata,
+  type AutopilotPolicy,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
@@ -35,6 +38,7 @@ import {
   type MediaValidationReport,
   type MemoryCategory,
   type MemoryConfirmationStatus,
+  type PublicationScheduleState,
   type RefreshTokenStatus,
   type RenderFormat,
   type RenderJobRecord,
@@ -66,11 +70,17 @@ import {
   type TaskState,
   type TopicIdeaRecord,
   type TopicIdeaStatus,
+  type UploadJobState,
   type UserSummary,
   type VideoFormat,
   type VideoProjectRecord,
   type WorkerHeartbeatInput,
-  type WorkerHeartbeatRecord
+  type WorkerHeartbeatRecord,
+  type YoutubeMetadataInput,
+  type YoutubePublicationScheduleRecord,
+  type YoutubeUploadAttemptRecord,
+  type YoutubeUploadEventRecord,
+  type YoutubeUploadJobRecord
 } from '@autotube/shared';
 import type { z } from 'zod';
 import {
@@ -100,6 +110,10 @@ import {
   mapUserSummary,
   mapVideoProjectRow,
   mapWorkerRow,
+  mapYoutubePublicationScheduleRow,
+  mapYoutubeUploadAttemptRow,
+  mapYoutubeUploadEventRow,
+  mapYoutubeUploadJobRow,
   mergeChannelConfigInput,
   parseJsonColumn,
   PHASE1_MODULE_STATUSES
@@ -197,6 +211,7 @@ CREATE TABLE IF NOT EXISTS automation_settings (
   frequency_json TEXT NOT NULL DEFAULT '{}',
   limits_json TEXT NOT NULL DEFAULT '{}',
   preferences_json TEXT NOT NULL DEFAULT '{}',
+  autopilot_policy_json TEXT NOT NULL DEFAULT '{}',
   active INTEGER NOT NULL DEFAULT 0,
   paused_reason TEXT,
   updated_at TEXT NOT NULL
@@ -659,6 +674,90 @@ CREATE TABLE IF NOT EXISTS video_render_jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS youtube_upload_jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  verified_youtube_channel_id TEXT,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  render_job_id TEXT NOT NULL REFERENCES video_render_jobs(id) ON DELETE CASCADE,
+  output_asset_id TEXT NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+  thumbnail_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL,
+  publishing_mode TEXT NOT NULL,
+  metadata_json TEXT NOT NULL,
+  metadata_revision INTEGER NOT NULL DEFAULT 1,
+  approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  approved_at TEXT,
+  youtube_video_id TEXT,
+  resumable_session_encrypted TEXT,
+  bytes_uploaded INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  chunk_size_bytes INTEGER NOT NULL DEFAULT 1048576,
+  privacy_status TEXT NOT NULL DEFAULT 'private',
+  scheduled_publish_at TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+  verification_evidence_json TEXT,
+  worker_id TEXT,
+  lease_expires_at TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  max_retries INTEGER NOT NULL DEFAULT 3,
+  error_code TEXT,
+  error_message TEXT,
+  paused INTEGER NOT NULL DEFAULT 0,
+  state_history_json TEXT NOT NULL DEFAULT '[]',
+  is_live_youtube_verified INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS youtube_publication_schedules (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  upload_job_id TEXT NOT NULL UNIQUE REFERENCES youtube_upload_jobs(id) ON DELETE CASCADE,
+  verified_youtube_channel_id TEXT,
+  youtube_video_id TEXT,
+  scheduled_date TEXT NOT NULL,
+  scheduled_time TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  scheduled_utc_at TEXT NOT NULL,
+  publication_state TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  last_checked_at TEXT,
+  verification_notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS youtube_upload_attempts (
+  id TEXT PRIMARY KEY,
+  upload_job_id TEXT NOT NULL REFERENCES youtube_upload_jobs(id) ON DELETE CASCADE,
+  attempt_number INTEGER NOT NULL,
+  worker_id TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  bytes_transferred INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  http_status INTEGER,
+  status TEXT NOT NULL,
+  error_code TEXT,
+  error_message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS youtube_upload_events (
+  id TEXT PRIMARY KEY,
+  upload_job_id TEXT NOT NULL REFERENCES youtube_upload_jobs(id) ON DELETE CASCADE,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  note TEXT,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
 `;
 
 export class SqliteDevRepository implements StorageRepository {
@@ -719,6 +818,10 @@ export class SqliteDevRepository implements StorageRepository {
       if (!existingChCols.has(col)) {
         this.db.exec(`ALTER TABLE youtube_channels ADD COLUMN ${col} ${def}`);
       }
+    }
+    const autoCols = this.db.prepare(`PRAGMA table_info(automation_settings)`).all() as Array<{ name: string }>;
+    if (!new Set(autoCols.map((c) => c.name)).has('autopilot_policy_json')) {
+      this.db.exec(`ALTER TABLE automation_settings ADD COLUMN autopilot_policy_json TEXT NOT NULL DEFAULT '{}'`);
     }
   }
 
@@ -1693,7 +1796,15 @@ export class SqliteDevRepository implements StorageRepository {
          AND (lease_expires_at IS NULL OR lease_expires_at > ?) LIMIT 1`
       )
       .get(nowIso) as { hit: number } | undefined;
-    return Boolean(renderRow);
+    if (renderRow) return true;
+    const uploadRow = this.getDb()
+      .prepare(
+        `SELECT 1 AS hit FROM youtube_upload_jobs
+         WHERE state IN ('VALIDATING', 'AUTHORIZING', 'UPLOAD_INITIALIZING', 'UPLOADING', 'UPLOAD_RESUMING', 'UPLOAD_VERIFICATION')
+           AND (lease_expires_at IS NULL OR lease_expires_at > ?) LIMIT 1`
+      )
+      .get(nowIso) as { hit: number } | undefined;
+    return Boolean(uploadRow);
   }
 
   async estimateMonthlyWorkerMinutesSince(sinceIso: string): Promise<number> {
@@ -3880,5 +3991,531 @@ export class SqliteDevRepository implements StorageRepository {
       recentSecurityEventsCount: Number(secCount?.count ?? 0),
       moduleStatuses: PHASE1_MODULE_STATUSES
     };
+  }
+
+  async getAutopilotPolicy(userId: string, channelId: string): Promise<AutopilotPolicy | null> {
+    const ch = await this.getChannelById(userId, channelId);
+    if (!ch) return null;
+    const row = this.getDb()
+      .prepare(`SELECT autopilot_policy_json FROM automation_settings WHERE channel_id = ?`)
+      .get(channelId) as { autopilot_policy_json?: string } | undefined;
+    const raw = parseJsonColumn<Record<string, unknown>>(row?.autopilot_policy_json, {});
+    return AutopilotPolicySchema.parse({
+      defaultLanguage: ch.language === 'Hindi' ? 'hi' : 'en',
+      ...raw
+    });
+  }
+
+  async saveAutopilotPolicy(
+    userId: string,
+    channelId: string,
+    policy: AutopilotPolicy
+  ): Promise<AutopilotPolicy | null> {
+    const ch = await this.getChannelById(userId, channelId);
+    if (!ch) return null;
+    const normalized = AutopilotPolicySchema.parse(policy);
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `UPDATE automation_settings SET autopilot_policy_json = ?, paused_reason = COALESCE(?, paused_reason), updated_at = ?
+         WHERE channel_id = ?`
+      )
+      .run(JSON.stringify(normalized), normalized.pausedReason ?? null, now, channelId);
+    return normalized;
+  }
+
+  async getYoutubeQuotaBreakdown(sinceIso: string) {
+    const genRow = this.getDb()
+      .prepare(`SELECT COALESCE(SUM(units), 0) AS total FROM api_quota_usage WHERE provider = 'youtube_data_api_v3' AND recorded_at >= ?`)
+      .get(sinceIso) as { total: number };
+    const uploadRow = this.getDb()
+      .prepare(`SELECT COALESCE(SUM(units), 0) AS total FROM api_quota_usage WHERE provider = 'youtube_videos_insert_bucket' AND recorded_at >= ?`)
+      .get(sinceIso) as { total: number };
+    const failRow = this.getDb()
+      .prepare(`SELECT COUNT(*) AS count FROM youtube_upload_attempts WHERE status IN ('failed', 'interrupted') AND started_at >= ?`)
+      .get(sinceIso) as { count: number };
+    return {
+      generalUnitsUsed: Number(genRow?.total ?? 0),
+      uploadCallsToday: Number(uploadRow?.total ?? 0),
+      failedUploadAttemptsToday: Number(failRow?.count ?? 0)
+    };
+  }
+
+  async countQueuedUploadJobs(): Promise<number> {
+    const row = this.getDb()
+      .prepare(`SELECT COUNT(*) AS count FROM youtube_upload_jobs WHERE paused = 0 AND state IN ('QUEUED', 'UPLOAD_RESUMING')`)
+      .get() as { count: number };
+    return Number(row?.count ?? 0);
+  }
+
+  async countChannelUploadsSince(channelId: string, sinceIso: string): Promise<number> {
+    const row = this.getDb()
+      .prepare(
+        `SELECT COUNT(*) AS count FROM youtube_upload_jobs
+         WHERE channel_id = ? AND created_at >= ?
+         AND state IN ('QUEUED','VALIDATING','WAITING_FOR_APPROVAL','AUTHORIZING','UPLOAD_INITIALIZING','UPLOADING','UPLOAD_INTERRUPTED','UPLOAD_RESUMING','UPLOAD_VERIFICATION','UPLOADED_PRIVATE','SCHEDULED','PUBLISHED')`
+      )
+      .get(channelId, sinceIso) as { count: number };
+    return Number(row?.count ?? 0);
+  }
+
+  async createYoutubeUploadJob(
+    input: Parameters<StorageRepository['createYoutubeUploadJob']>[0]
+  ): Promise<{ job: YoutubeUploadJobRecord; created: boolean }> {
+    const db = this.getDb();
+    const existing = db
+      .prepare(`SELECT * FROM youtube_upload_jobs WHERE idempotency_key = ?`)
+      .get(input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (existing) return { job: mapYoutubeUploadJobRow(existing), created: false };
+
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const history: YoutubeUploadJobRecord['stateHistory'] = [
+      { from: null, to: input.state, at: now, actor: input.userId, note: input.note ?? 'Upload job created' }
+    ];
+    db.prepare(
+      `INSERT INTO youtube_upload_jobs (
+        id, user_id, channel_id, verified_youtube_channel_id, project_id, render_job_id,
+        output_asset_id, thumbnail_asset_id, task_id, idempotency_key, state, publishing_mode,
+        metadata_json, metadata_revision, approved_by_user_id, approved_at, total_bytes, chunk_size_bytes,
+        privacy_status, scheduled_publish_at, timezone, error_code, error_message, state_history_json,
+        created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      id,
+      input.userId,
+      input.channelId,
+      input.verifiedYoutubeChannelId,
+      input.projectId,
+      input.renderJobId,
+      input.outputAssetId,
+      input.thumbnailAssetId,
+      input.taskId ?? null,
+      input.idempotencyKey,
+      input.state,
+      input.publishingMode,
+      JSON.stringify(input.metadata),
+      input.approvedByUserId ?? null,
+      input.approvedAt ?? null,
+      input.totalBytes,
+      input.chunkSizeBytes,
+      input.metadata.privacyStatus,
+      input.metadata.publishAt ?? null,
+      input.metadata.timezone,
+      input.errorCode ?? null,
+      input.errorMessage ? redactString(input.errorMessage) : null,
+      JSON.stringify(history),
+      now,
+      now
+    );
+    db.prepare(
+      `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`
+    ).run(
+      crypto.randomUUID(),
+      id,
+      input.state,
+      input.userId,
+      input.note ?? 'Upload job created',
+      JSON.stringify({ renderJobId: input.renderJobId }),
+      now
+    );
+    const createdRow = db.prepare(`SELECT * FROM youtube_upload_jobs WHERE id = ?`).get(id) as Record<string, unknown>;
+    return { job: mapYoutubeUploadJobRow(createdRow), created: true };
+  }
+
+  async listYoutubeUploadJobs(
+    userId: string,
+    filters?: { channelId?: string; projectId?: string; state?: UploadJobState }
+  ): Promise<YoutubeUploadJobRecord[]> {
+    const clauses = ['user_id = ?'];
+    const params: string[] = [userId];
+    if (filters?.channelId) {
+      clauses.push('channel_id = ?');
+      params.push(filters.channelId);
+    }
+    if (filters?.projectId) {
+      clauses.push('project_id = ?');
+      params.push(filters.projectId);
+    }
+    if (filters?.state) {
+      clauses.push('state = ?');
+      params.push(filters.state);
+    }
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM youtube_upload_jobs WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapYoutubeUploadJobRow);
+  }
+
+  async getYoutubeUploadJobById(userId: string, jobId: string): Promise<YoutubeUploadJobRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM youtube_upload_jobs WHERE id = ? AND user_id = ?`)
+      .get(jobId, userId) as Record<string, unknown> | undefined;
+    return row ? mapYoutubeUploadJobRow(row) : null;
+  }
+
+  async getYoutubeUploadJobByIdInternal(jobId: string): Promise<YoutubeUploadJobRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM youtube_upload_jobs WHERE id = ?`)
+      .get(jobId) as Record<string, unknown> | undefined;
+    return row ? mapYoutubeUploadJobRow(row) : null;
+  }
+
+  async getYoutubeUploadJobEncryptedSession(jobId: string): Promise<string | null> {
+    const row = this.getDb()
+      .prepare(`SELECT resumable_session_encrypted FROM youtube_upload_jobs WHERE id = ?`)
+      .get(jobId) as { resumable_session_encrypted?: string | null } | undefined;
+    return row?.resumable_session_encrypted ?? null;
+  }
+
+  async updateYoutubeUploadMetadata(
+    userId: string,
+    jobId: string,
+    metadata: YoutubeMetadataInput
+  ): Promise<YoutubeUploadJobRecord | null> {
+    const existing = await this.getYoutubeUploadJobById(userId, jobId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_upload_jobs SET
+           metadata_json = ?, metadata_revision = metadata_revision + 1, thumbnail_asset_id = ?,
+           privacy_status = ?, scheduled_publish_at = ?, timezone = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        JSON.stringify(metadata),
+        metadata.thumbnailAssetId ?? null,
+        metadata.privacyStatus,
+        metadata.publishAt ?? null,
+        metadata.timezone,
+        now,
+        jobId,
+        userId
+      );
+    this.getDb()
+      .prepare(
+        `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        jobId,
+        existing.state,
+        existing.state,
+        userId,
+        `Updated metadata revision ${existing.metadataRevision + 1}`,
+        JSON.stringify({ updatedAt: now, revision: existing.metadataRevision + 1 }),
+        now
+      );
+    return this.getYoutubeUploadJobById(userId, jobId);
+  }
+
+  async approveYoutubeUploadJob(
+    userId: string,
+    jobId: string,
+    approvedAtIso: string
+  ): Promise<YoutubeUploadJobRecord | null> {
+    const existing = await this.getYoutubeUploadJobById(userId, jobId);
+    if (!existing) return null;
+    assertValidUploadJobTransition(existing.state, 'QUEUED');
+    const history: YoutubeUploadJobRecord['stateHistory'] = [
+      ...existing.stateHistory,
+      { from: existing.state, to: 'QUEUED', at: approvedAtIso, actor: userId, note: 'Owner approved upload' }
+    ];
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_upload_jobs SET
+           state = 'QUEUED', approved_by_user_id = ?, approved_at = ?, paused = 0,
+           error_code = NULL, error_message = NULL, state_history_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(userId, approvedAtIso, JSON.stringify(history), approvedAtIso, jobId, userId);
+    this.getDb()
+      .prepare(
+        `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
+         VALUES (?, ?, ?, 'QUEUED', ?, 'Owner approved upload', '{}', ?)`
+      )
+      .run(crypto.randomUUID(), jobId, existing.state, userId, approvedAtIso);
+    return this.getYoutubeUploadJobById(userId, jobId);
+  }
+
+  async transitionYoutubeUploadJob(
+    jobId: string,
+    nextState: UploadJobState,
+    options: Parameters<StorageRepository['transitionYoutubeUploadJob']>[2]
+  ): Promise<YoutubeUploadJobRecord | null> {
+    const existing = await this.getYoutubeUploadJobByIdInternal(jobId);
+    if (!existing) return null;
+    assertValidUploadJobTransition(existing.state, nextState);
+    const now = new Date().toISOString();
+    const history: YoutubeUploadJobRecord['stateHistory'] = [
+      ...existing.stateHistory,
+      { from: existing.state, to: nextState, at: now, actor: options.actor, note: options.note }
+    ];
+    const currentEncrypted =
+      options.resumableSessionEncrypted !== undefined
+        ? options.resumableSessionEncrypted
+        : await this.getYoutubeUploadJobEncryptedSession(jobId);
+
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_upload_jobs SET
+           state = ?, youtube_video_id = ?, resumable_session_encrypted = ?, bytes_uploaded = ?, total_bytes = ?,
+           chunk_size_bytes = ?, verification_evidence_json = ?, worker_id = ?, lease_expires_at = ?,
+           retry_count = ?, error_code = ?, error_message = ?, paused = ?, is_live_youtube_verified = ?,
+           state_history_json = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextState,
+        options.youtubeVideoId !== undefined ? options.youtubeVideoId : existing.youtubeVideoId,
+        currentEncrypted,
+        options.bytesUploaded !== undefined ? options.bytesUploaded : existing.bytesUploaded,
+        options.totalBytes !== undefined ? options.totalBytes : existing.totalBytes,
+        options.chunkSizeBytes !== undefined ? options.chunkSizeBytes : existing.chunkSizeBytes,
+        options.verificationEvidence !== undefined
+          ? options.verificationEvidence
+            ? JSON.stringify(redactSensitiveData(options.verificationEvidence))
+            : null
+          : existing.verificationEvidence
+          ? JSON.stringify(existing.verificationEvidence)
+          : null,
+        options.workerId !== undefined ? options.workerId : existing.workerId,
+        options.leaseExpiresAt !== undefined ? options.leaseExpiresAt : existing.leaseExpiresAt,
+        options.incrementRetry ? existing.retryCount + 1 : existing.retryCount,
+        options.errorCode !== undefined ? options.errorCode : existing.errorCode,
+        options.errorMessage !== undefined
+          ? options.errorMessage
+            ? redactString(options.errorMessage)
+            : null
+          : existing.errorMessage,
+        options.paused !== undefined ? (options.paused ? 1 : 0) : existing.paused ? 1 : 0,
+        options.isLiveYoutubeVerified !== undefined
+          ? options.isLiveYoutubeVerified
+            ? 1
+            : 0
+          : existing.isLiveYoutubeVerified
+          ? 1
+          : 0,
+        JSON.stringify(history),
+        now,
+        jobId
+      );
+    this.getDb()
+      .prepare(
+        `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        jobId,
+        existing.state,
+        nextState,
+        options.actor,
+        options.note ?? null,
+        JSON.stringify(redactSensitiveData(options.details ?? {})),
+        now
+      );
+    return this.getYoutubeUploadJobByIdInternal(jobId);
+  }
+
+  async claimNextQueuedUploadJob(workerId: string, leaseSeconds: number): Promise<YoutubeUploadJobRecord | null> {
+    const db = this.getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db
+        .prepare(
+          `SELECT * FROM youtube_upload_jobs WHERE paused = 0 AND state IN ('QUEUED', 'UPLOAD_RESUMING') ORDER BY created_at ASC LIMIT 1`
+        )
+        .get() as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('COMMIT');
+        return null;
+      }
+      const job = mapYoutubeUploadJobRow(row);
+      const nextState: UploadJobState = job.state === 'UPLOAD_RESUMING' ? 'UPLOAD_RESUMING' : 'VALIDATING';
+      const now = new Date().toISOString();
+      const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+      const history: YoutubeUploadJobRecord['stateHistory'] = [
+        ...job.stateHistory,
+        { from: job.state, to: nextState, at: now, actor: workerId, note: `Leased upload job for ${leaseSeconds}s` }
+      ];
+      db.prepare(
+        `UPDATE youtube_upload_jobs SET state = ?, worker_id = ?, lease_expires_at = ?, state_history_json = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(nextState, workerId, leaseExpiresAt, JSON.stringify(history), now, job.id);
+      db.prepare(
+        `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '{}', ?)`
+      ).run(crypto.randomUUID(), job.id, job.state, nextState, workerId, `Leased for ${leaseSeconds}s`, now);
+      db.exec('COMMIT');
+      return this.getYoutubeUploadJobByIdInternal(job.id);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  async reclaimExpiredUploadJobLeases(nowIso = new Date().toISOString()): Promise<YoutubeUploadJobRecord[]> {
+    const expired = this.getDb()
+      .prepare(
+        `SELECT * FROM youtube_upload_jobs
+         WHERE state IN ('VALIDATING', 'AUTHORIZING', 'UPLOAD_INITIALIZING', 'UPLOADING', 'UPLOAD_RESUMING', 'UPLOAD_VERIFICATION')
+           AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
+      )
+      .all(nowIso) as Record<string, unknown>[];
+    const out: YoutubeUploadJobRecord[] = [];
+    for (const raw of expired) {
+      const job = mapYoutubeUploadJobRow(raw);
+      const nextRetry = job.retryCount + 1;
+      const nextState: UploadJobState =
+        nextRetry >= job.maxRetries ? 'FAILED' : job.hasResumableSession ? 'UPLOAD_INTERRUPTED' : 'QUEUED';
+      const updated = await this.transitionYoutubeUploadJob(job.id, nextState, {
+        actor: 'upload_lease_reclaimer',
+        note: nextState === 'FAILED' ? 'Upload lease expired; max retries exhausted' : 'Upload lease expired; recoverable',
+        workerId: null,
+        leaseExpiresAt: null,
+        incrementRetry: true,
+        errorCode: 'UPLOAD_LEASE_EXPIRED',
+        errorMessage: 'Upload worker lease expired before completion'
+      });
+      if (updated) out.push(updated);
+    }
+    return out;
+  }
+
+  async recordYoutubeUploadAttempt(input: {
+    uploadJobId: string;
+    attemptNumber: number;
+    workerId?: string | null;
+    totalBytes: number;
+  }): Promise<YoutubeUploadAttemptRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO youtube_upload_attempts (id, upload_job_id, attempt_number, worker_id, started_at, total_bytes, status)
+         VALUES (?, ?, ?, ?, ?, ?, 'running')`
+      )
+      .run(id, input.uploadJobId, input.attemptNumber, input.workerId ?? null, now, input.totalBytes);
+    const row = this.getDb().prepare(`SELECT * FROM youtube_upload_attempts WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapYoutubeUploadAttemptRow(row);
+  }
+
+  async finishYoutubeUploadAttempt(
+    attemptId: string,
+    input: Parameters<StorageRepository['finishYoutubeUploadAttempt']>[1]
+  ): Promise<void> {
+    this.getDb()
+      .prepare(
+        `UPDATE youtube_upload_attempts SET
+           finished_at = ?, bytes_transferred = ?, http_status = ?, status = ?, error_code = ?, error_message = ?
+         WHERE id = ?`
+      )
+      .run(
+        new Date().toISOString(),
+        input.bytesTransferred,
+        input.httpStatus,
+        input.status,
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        attemptId
+      );
+  }
+
+  async listYoutubeUploadAttempts(uploadJobId: string): Promise<YoutubeUploadAttemptRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM youtube_upload_attempts WHERE upload_job_id = ? ORDER BY attempt_number DESC`)
+      .all(uploadJobId) as Record<string, unknown>[];
+    return rows.map(mapYoutubeUploadAttemptRow);
+  }
+
+  async listYoutubeUploadEvents(uploadJobId: string): Promise<YoutubeUploadEventRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM youtube_upload_events WHERE upload_job_id = ? ORDER BY created_at ASC`)
+      .all(uploadJobId) as Record<string, unknown>[];
+    return rows.map(mapYoutubeUploadEventRow);
+  }
+
+  async upsertYoutubePublicationSchedule(
+    input: Parameters<StorageRepository['upsertYoutubePublicationSchedule']>[0]
+  ): Promise<YoutubePublicationScheduleRecord> {
+    const db = this.getDb();
+    const existing = await this.getYoutubePublicationScheduleByUploadJob(input.uploadJobId);
+    const now = new Date().toISOString();
+    if (existing) {
+      db.prepare(
+        `UPDATE youtube_publication_schedules SET
+           verified_youtube_channel_id = ?, youtube_video_id = COALESCE(?, youtube_video_id),
+           scheduled_date = ?, scheduled_time = ?, timezone = ?, scheduled_utc_at = ?,
+           publication_state = ?, retry_count = ?, last_checked_at = ?, verification_notes = ?, updated_at = ?
+         WHERE upload_job_id = ?`
+      ).run(
+        input.verifiedYoutubeChannelId,
+        input.youtubeVideoId,
+        input.scheduledDate,
+        input.scheduledTime,
+        input.timezone,
+        input.scheduledUtcAt,
+        input.publicationState,
+        input.retryCount ?? existing.retryCount,
+        input.lastCheckedAt ?? existing.lastCheckedAt,
+        input.verificationNotes ? redactString(input.verificationNotes) : existing.verificationNotes,
+        now,
+        input.uploadJobId
+      );
+      return (await this.getYoutubePublicationScheduleByUploadJob(input.uploadJobId))!;
+    }
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO youtube_publication_schedules (
+        id, user_id, channel_id, upload_job_id, verified_youtube_channel_id, youtube_video_id,
+        scheduled_date, scheduled_time, timezone, scheduled_utc_at, publication_state,
+        retry_count, last_checked_at, verification_notes, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      id,
+      input.userId,
+      input.channelId,
+      input.uploadJobId,
+      input.verifiedYoutubeChannelId,
+      input.youtubeVideoId,
+      input.scheduledDate,
+      input.scheduledTime,
+      input.timezone,
+      input.scheduledUtcAt,
+      input.publicationState,
+      input.retryCount ?? 0,
+      input.lastCheckedAt ?? null,
+      input.verificationNotes ? redactString(input.verificationNotes) : null,
+      now,
+      now
+    );
+    return (await this.getYoutubePublicationScheduleByUploadJob(input.uploadJobId))!;
+  }
+
+  async listYoutubePublicationSchedules(
+    userId: string,
+    filters?: { channelId?: string }
+  ): Promise<YoutubePublicationScheduleRecord[]> {
+    const clauses = ['user_id = ?'];
+    const params: string[] = [userId];
+    if (filters?.channelId) {
+      clauses.push('channel_id = ?');
+      params.push(filters.channelId);
+    }
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM youtube_publication_schedules WHERE ${clauses.join(' AND ')} ORDER BY scheduled_utc_at ASC`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapYoutubePublicationScheduleRow);
+  }
+
+  async getYoutubePublicationScheduleByUploadJob(uploadJobId: string): Promise<YoutubePublicationScheduleRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM youtube_publication_schedules WHERE upload_job_id = ?`)
+      .get(uploadJobId) as Record<string, unknown> | undefined;
+    return row ? mapYoutubePublicationScheduleRow(row) : null;
   }
 }

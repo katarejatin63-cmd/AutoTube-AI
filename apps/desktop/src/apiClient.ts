@@ -1,6 +1,7 @@
 import type {
   AiProviderStatus,
   AiUsageRecord,
+  AutopilotPolicy,
   ChannelConfigInput,
   ChannelMemoryRecord,
   ChannelRecord,
@@ -40,10 +41,18 @@ import type {
   TopicIdeaRecord,
   TopicIdeaStatus,
   TopicSimilarityCheckResult,
+  UploadJobState,
+  UploadPreconditionReport,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
-  WorkerHeartbeatRecord
+  WorkerHeartbeatRecord,
+  YoutubeMetadataInput,
+  YoutubePublicationScheduleRecord,
+  YoutubeQuotaSummary,
+  YoutubeUploadAttemptRecord,
+  YoutubeUploadEventRecord,
+  YoutubeUploadJobRecord
 } from '@autotube/shared';
 
 const BROWSER_API_URL_KEY = 'autotube.apiBaseUrl';
@@ -93,7 +102,7 @@ export async function saveSessionToken(token: string | null): Promise<void> {
 }
 
 async function request<T>(
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
   includeAuth = true,
@@ -151,9 +160,10 @@ export interface YoutubeOAuthConfigStatus {
   configured: boolean;
   redirectUri: string | null;
   requiredScopes: string[];
+  uploadScope?: string;
   testingMode: boolean;
-  quota: {
-    provider: string;
+  livePublishingEnabled?: boolean;
+  quota: YoutubeQuotaSummary & {
     dailyUnitsUsed: number;
     dailyUnitsLimit: number;
   };
@@ -261,11 +271,16 @@ export const apiClient = {
   getYoutubeOAuthConfigStatus: () =>
     request<YoutubeOAuthConfigStatus>('GET', '/api/v1/youtube/oauth/config-status'),
 
-  startYoutubeOAuth: (channelProfileId: string, forceConsent = false) =>
-    request<{ authorizationUrl: string; expiresAt: string }>('POST', '/api/v1/youtube/oauth/start', {
-      channelProfileId,
-      forceConsent
-    }),
+  startYoutubeOAuth: (channelProfileId: string, forceConsent = false, includeUploadScope = false) =>
+    request<{ authorizationUrl: string; expiresAt: string; requestedScopes?: string[] }>(
+      'POST',
+      '/api/v1/youtube/oauth/start',
+      {
+        channelProfileId,
+        forceConsent,
+        includeUploadScope
+      }
+    ),
 
   verifyYoutubeChannel: (channelProfileId: string, forceRefresh = false) =>
     request<{
@@ -812,5 +827,104 @@ export const apiClient = {
     request<{ job: RenderJobRecord }>('POST', `/api/v1/renders/jobs/${jobId}/cancel`, {}),
 
   retryRenderJob: (jobId: string) =>
-    request<{ job: RenderJobRecord }>('POST', `/api/v1/renders/jobs/${jobId}/retry`, {})
+    request<{ job: RenderJobRecord }>('POST', `/api/v1/renders/jobs/${jobId}/retry`, {}),
+
+  // Phase 7: YouTube Publishing, Metadata, Scheduling & Autopilot
+  getPublishingQuota: () =>
+    request<{ quota: YoutubeQuotaSummary; configStatus: YoutubeOAuthConfigStatus }>('GET', '/api/v1/publishing/quota'),
+
+  getAutopilotPolicy: (channelId: string) =>
+    request<{
+      channel: ChannelRecord;
+      policy: AutopilotPolicy;
+      usage: { dailyCount: number; weeklyCount: number };
+    }>('GET', `/api/v1/publishing/autopilot/${channelId}`),
+
+  saveAutopilotPolicy: (channelId: string, policy: AutopilotPolicy) =>
+    request<{ policy: AutopilotPolicy }>('PUT', `/api/v1/publishing/autopilot/${channelId}`, policy),
+
+  pauseAutopilotEmergency: (channelId: string, reason?: string) =>
+    request<{ channel: ChannelRecord; policy: AutopilotPolicy }>(
+      'POST',
+      `/api/v1/publishing/autopilot/${channelId}/pause`,
+      { reason }
+    ),
+
+  listUploadJobs: (filters?: { channelId?: string; projectId?: string; state?: UploadJobState }) => {
+    const params = new URLSearchParams();
+    if (filters?.channelId) params.set('channelId', filters.channelId);
+    if (filters?.projectId) params.set('projectId', filters.projectId);
+    if (filters?.state) params.set('state', filters.state);
+    const qs = params.toString();
+    return request<{
+      jobs: YoutubeUploadJobRecord[];
+      schedules: YoutubePublicationScheduleRecord[];
+    }>('GET', `/api/v1/publishing/jobs${qs ? `?${qs}` : ''}`);
+  },
+
+  getUploadJobDetail: (jobId: string) =>
+    request<{
+      job: YoutubeUploadJobRecord;
+      preconditionReport: UploadPreconditionReport;
+      schedule: YoutubePublicationScheduleRecord | null;
+      attempts: YoutubeUploadAttemptRecord[];
+      events: YoutubeUploadEventRecord[];
+      renderJob: RenderJobRecord | null;
+      outputAsset: MediaAssetRecord | null;
+    }>('GET', `/api/v1/publishing/jobs/${jobId}`),
+
+  createUploadJob: (payload: {
+    renderJobId: string;
+    publishingMode: 'approval' | 'autopilot';
+    metadata: YoutubeMetadataInput;
+    idempotencyKey: string;
+  }) =>
+    request<{
+      job: YoutubeUploadJobRecord;
+      deduplicated: boolean;
+      preconditionReport: UploadPreconditionReport;
+    }>('POST', '/api/v1/publishing/jobs', payload),
+
+  updateUploadMetadata: (jobId: string, metadata: YoutubeMetadataInput) =>
+    request<{ job: YoutubeUploadJobRecord }>('PATCH', `/api/v1/publishing/jobs/${jobId}/metadata`, { metadata }),
+
+  scheduleUploadPublication: (
+    jobId: string,
+    payload: { scheduledDate: string; scheduledTime: string; timezone: string }
+  ) =>
+    request<{ job: YoutubeUploadJobRecord; schedule: YoutubePublicationScheduleRecord }>(
+      'POST',
+      `/api/v1/publishing/jobs/${jobId}/schedule`,
+      payload
+    ),
+
+  approveUploadJob: (jobId: string) =>
+    request<{ job: YoutubeUploadJobRecord; preconditionReport: UploadPreconditionReport }>(
+      'POST',
+      `/api/v1/publishing/jobs/${jobId}/approve`,
+      {}
+    ),
+
+  uploadJobNow: (jobId: string, queueOnly = false) =>
+    request<{ job: YoutubeUploadJobRecord; preconditionReport: UploadPreconditionReport; queued?: boolean }>(
+      'POST',
+      `/api/v1/publishing/jobs/${jobId}/upload-now`,
+      { queueOnly }
+    ),
+
+  pauseUploadJob: (jobId: string) =>
+    request<{ job: YoutubeUploadJobRecord }>('POST', `/api/v1/publishing/jobs/${jobId}/pause`, {}),
+
+  cancelUploadJob: (jobId: string) =>
+    request<{ job: YoutubeUploadJobRecord }>('POST', `/api/v1/publishing/jobs/${jobId}/cancel`, {}),
+
+  retryUploadJob: (jobId: string) =>
+    request<{ job: YoutubeUploadJobRecord }>('POST', `/api/v1/publishing/jobs/${jobId}/retry`, {}),
+
+  verifyUploadJob: (jobId: string) =>
+    request<{ job: YoutubeUploadJobRecord; schedule: YoutubePublicationScheduleRecord | null }>(
+      'POST',
+      `/api/v1/publishing/jobs/${jobId}/verify`,
+      {}
+    )
 };

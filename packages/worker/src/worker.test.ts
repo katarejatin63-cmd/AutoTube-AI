@@ -202,4 +202,80 @@ describe('@autotube/worker', () => {
     expect(evidence.providerConfigured).toBe(false);
     expect(evidence.cloudGenerationVerified).toBe(false);
   }, 15_000);
+
+  it('runWorkerCycle claims leased Phase 7 YouTube upload jobs and triggers /process', async () => {
+    let processPayload: Record<string, unknown> | null = null;
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/v1/workers/heartbeat') {
+          res.end(
+            JSON.stringify({
+              worker: {
+                workerId: body.workerId,
+                environment: body.environment,
+                ffmpegVersion: body.ffmpegVersion ?? null,
+                capabilities: body.capabilities,
+                lastHeartbeatAt: new Date().toISOString()
+              }
+            })
+          );
+          return;
+        }
+        if (req.url === '/api/v1/workers/render-jobs/lease') {
+          res.end(JSON.stringify({ job: null }));
+          return;
+        }
+        if (req.url === '/api/v1/workers/upload-jobs/lease') {
+          res.end(
+            JSON.stringify({
+              job: {
+                id: 'upload-job-worker-1',
+                state: 'UPLOAD_INITIALIZING'
+              }
+            })
+          );
+          return;
+        }
+        if (req.url === '/api/v1/workers/upload-jobs/upload-job-worker-1/process') {
+          processPayload = body;
+          res.end(
+            JSON.stringify({
+              job: {
+                id: 'upload-job-worker-1',
+                state: 'UPLOADED_PRIVATE',
+                youtubeVideoId: 'yt_mock_worker_1'
+              }
+            })
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(srv);
+    const addr = srv.address();
+    if (!addr || typeof addr === 'string') throw new Error('Invalid server address');
+
+    const result = await runWorkerCycle({
+      apiBaseUrl: `http://127.0.0.1:${addr.port}`,
+      workerSecret: 'secret-token',
+      workerId: 'test-worker-upload',
+      environment: 'test-env',
+      leaseSeconds: 300
+    });
+
+    expect(result.processedTaskId).toBe('upload-job-worker-1');
+    expect(result.finalState).toBe('UPLOADED_PRIVATE');
+    expect(processPayload).toEqual({
+      workerId: 'test-worker-upload',
+      leaseSeconds: 600
+    });
+  }, 15_000);
 });

@@ -30,6 +30,8 @@ export interface AppConfig {
     testingMode: boolean;
   };
   youtubeDailyQuotaLimit: number;
+  youtubeDailyUploadLimit: number;
+  youtubeLivePublishingEnabled: boolean;
   githubDispatch: {
     owner: string | null;
     repo: string | null;
@@ -185,6 +187,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       testingMode: env.GOOGLE_OAUTH_TESTING_MODE !== 'false'
     },
     youtubeDailyQuotaLimit: parsePositiveInt(env.YOUTUBE_DAILY_QUOTA_LIMIT, 9000),
+    youtubeDailyUploadLimit: Math.min(parsePositiveInt(env.YOUTUBE_DAILY_UPLOAD_LIMIT, 10), 100),
+    youtubeLivePublishingEnabled: env.YOUTUBE_LIVE_PUBLISHING_ENABLED === 'true',
     githubDispatch: {
       owner: env.GITHUB_OWNER?.trim() || null,
       repo: env.GITHUB_REPO?.trim() || null,

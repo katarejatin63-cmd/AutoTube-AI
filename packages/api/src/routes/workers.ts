@@ -17,6 +17,7 @@ import {
 } from '@autotube/shared';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
+import type { YouTubeUploadProvider } from '../integrations/youtubeUploadProvider.js';
 import { buildSafeMediaObjectKey } from '../media/mediaSecurity.js';
 import { cleanupOrphanedRenderOutputs } from '../rendering/renderManifestService.js';
 import type { StructuredLogger } from '../security/logger.js';
@@ -33,7 +34,8 @@ export function createWorkersRouter(
   config: AppConfig,
   repo: StorageRepository,
   logger: StructuredLogger,
-  storage?: ArtifactStorageAdapter
+  storage?: ArtifactStorageAdapter,
+  uploadProvider?: YouTubeUploadProvider
 ): Router {
   const router = Router();
   const ownerAuth = requireOwnerAuth(repo, logger);
@@ -606,6 +608,60 @@ export function createWorkersRouter(
         }
       }
       res.json({ job: outcome.job });
+    })
+  );
+
+  // Phase 7: Worker Cloud YouTube Upload Job Lease & Server-Vaulted Resumable Execution
+  router.post(
+    '/upload-jobs/lease',
+    workerAuth,
+    asyncRoute(async (req, res) => {
+      const payload = parseBody(WorkerLeaseRequestSchema, req.body, res);
+      if (!payload) return;
+      await repo.reclaimExpiredUploadJobLeases();
+      const job = await repo.claimNextQueuedUploadJob(payload.workerId, payload.leaseSeconds);
+      res.json({ job });
+    })
+  );
+
+  router.post(
+    '/upload-jobs/:id/process',
+    workerAuth,
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
+      if (!uploadProvider) {
+        res.status(503).json({ error: 'UPLOAD_PROVIDER_UNAVAILABLE', message: 'YouTube upload provider not configured' });
+        return;
+      }
+      const payload = parseBody(WorkerLeaseRequestSchema, req.body, res);
+      if (!payload) return;
+
+      const job = await repo.getYoutubeUploadJobByIdInternal(String(req.params.id));
+      if (!job) {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'YouTube upload job not found' });
+        return;
+      }
+      if (job.workerId !== payload.workerId) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'UNAUTHORIZED_LEASE_MUTATION',
+          severity: 'high',
+          source: 'worker_upload_process',
+          ipAddress: req.ip ?? null,
+          details: { jobId: job.id, workerId: payload.workerId, currentOwner: job.workerId }
+        });
+        res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active upload lease' });
+        return;
+      }
+      if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+        res.status(409).json({ error: 'LEASE_EXPIRED', message: `Upload lease expired at ${job.leaseExpiresAt}` });
+        return;
+      }
+
+      const result = await uploadProvider.executeResumableUpload({
+        userId: job.userId,
+        jobId: job.id,
+        workerId: payload.workerId
+      });
+      res.json(result);
     })
   );
 

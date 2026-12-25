@@ -60,7 +60,8 @@ export function createYoutubeRouter(
         const result = await youtubeService.startAuthorization(
           req.authUser!.id,
           payload.channelProfileId,
-          payload.forceConsent
+          payload.forceConsent,
+          payload.includeUploadScope
         );
         res.json(result);
       } catch (err) {

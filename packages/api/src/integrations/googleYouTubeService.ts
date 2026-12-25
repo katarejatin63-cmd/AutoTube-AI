@@ -1,11 +1,18 @@
-import type { ChannelRecord } from '@autotube/shared';
+import {
+  YOUTUBE_QUOTA_COSTS,
+  YOUTUBE_READONLY_SCOPE,
+  YOUTUBE_UPLOAD_SCOPE,
+  type ChannelRecord,
+  type YoutubeQuotaSummary
+} from '@autotube/shared';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
 import { decryptSecret, encryptSecret, generateOpaqueToken, hashToken } from '../security/crypto.js';
 import type { StructuredLogger } from '../security/logger.js';
 import { safeRecordSecurityEvent } from '../security/shield.js';
 
-export const YOUTUBE_REQUIRED_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+export const YOUTUBE_REQUIRED_SCOPE = YOUTUBE_READONLY_SCOPE;
+export { YOUTUBE_READONLY_SCOPE, YOUTUBE_UPLOAD_SCOPE };
 
 export type FetchLike = typeof fetch;
 
@@ -59,9 +66,71 @@ interface YoutubeChannelsListResponse {
   };
 }
 
-function getUtcDayStartIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+export function getLocalPartsInTz(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).formatToParts(date);
+  const byType = new Map(parts.map((p) => [p.type, p.value]));
+  const weekdayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const rawHour = Number.parseInt(byType.get('hour') ?? '0', 10);
+  return {
+    year: Number.parseInt(byType.get('year') ?? '0', 10),
+    month: Number.parseInt(byType.get('month') ?? '0', 10),
+    day: Number.parseInt(byType.get('day') ?? '0', 10),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: Number.parseInt(byType.get('minute') ?? '0', 10),
+    second: Number.parseInt(byType.get('second') ?? '0', 10),
+    dayOfWeek: weekdayMap[byType.get('weekday') ?? 'Sun'] ?? 0
+  };
+}
+
+export function zonedDateTimeToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string
+): number {
+  const target = Date.UTC(year, month - 1, day, hour, minute, second);
+  const pass1 = getLocalPartsInTz(new Date(target), timeZone);
+  const rendered1 = Date.UTC(pass1.year, pass1.month - 1, pass1.day, pass1.hour, pass1.minute, pass1.second);
+  const adjusted1 = target - (rendered1 - target);
+  const pass2 = getLocalPartsInTz(new Date(adjusted1), timeZone);
+  const rendered2 = Date.UTC(pass2.year, pass2.month - 1, pass2.day, pass2.hour, pass2.minute, pass2.second);
+  return adjusted1 - (rendered2 - target);
+}
+
+/** YouTube Data API v3 quotas reset daily at midnight Pacific Time (America/Los_Angeles). */
+export function getYoutubeQuotaWindowBounds(now = new Date()): {
+  quotaWindowStartIso: string;
+  nextResetAtIso: string;
+} {
+  const ptNow = getLocalPartsInTz(now, 'America/Los_Angeles');
+  const startMs = zonedDateTimeToUtcMs(ptNow.year, ptNow.month, ptNow.day, 0, 0, 0, 'America/Los_Angeles');
+  const nextUtcDate = new Date(Date.UTC(ptNow.year, ptNow.month - 1, ptNow.day + 1));
+  const nextMs = zonedDateTimeToUtcMs(
+    nextUtcDate.getUTCFullYear(),
+    nextUtcDate.getUTCMonth() + 1,
+    nextUtcDate.getUTCDate(),
+    0,
+    0,
+    0,
+    'America/Los_Angeles'
+  );
+  return {
+    quotaWindowStartIso: new Date(startMs).toISOString(),
+    nextResetAtIso: new Date(nextMs).toISOString()
+  };
 }
 
 export class GoogleYouTubeService {
@@ -86,14 +155,18 @@ export class GoogleYouTubeService {
     configured: boolean;
     redirectUri: string | null;
     requiredScopes: string[];
+    uploadScope: string;
     testingMode: boolean;
+    livePublishingEnabled: boolean;
   } {
     const { clientId, clientSecret, redirectUri, testingMode } = this.config.googleOAuth;
     return {
       configured: Boolean(clientId && clientSecret && redirectUri),
       redirectUri,
       requiredScopes: [YOUTUBE_REQUIRED_SCOPE],
-      testingMode
+      uploadScope: YOUTUBE_UPLOAD_SCOPE,
+      testingMode,
+      livePublishingEnabled: this.config.youtubeLivePublishingEnabled
     };
   }
 
@@ -109,29 +182,43 @@ export class GoogleYouTubeService {
     return { clientId, clientSecret, redirectUri };
   }
 
-  async getQuotaSummary(): Promise<{
-    provider: string;
-    dailyUnitsUsed: number;
-    dailyUnitsLimit: number;
-  }> {
-    const dailyUnitsUsed = await this.repo.getDailyApiQuotaUsed(
-      'youtube_data_api_v3',
-      getUtcDayStartIso()
-    );
+  async getQuotaSummary(): Promise<
+    YoutubeQuotaSummary & { dailyUnitsUsed: number; dailyUnitsLimit: number }
+  > {
+    const { quotaWindowStartIso, nextResetAtIso } = getYoutubeQuotaWindowBounds();
+    const breakdown = await this.repo.getYoutubeQuotaBreakdown(quotaWindowStartIso);
+    const quotaExhausted =
+      breakdown.generalUnitsUsed >= this.config.youtubeDailyQuotaLimit ||
+      breakdown.uploadCallsToday >= this.config.youtubeDailyUploadLimit;
     return {
       provider: 'youtube_data_api_v3',
-      dailyUnitsUsed,
-      dailyUnitsLimit: this.config.youtubeDailyQuotaLimit
+      dailyUnitsUsed: breakdown.generalUnitsUsed,
+      dailyUnitsLimit: this.config.youtubeDailyQuotaLimit,
+      generalDailyUnitsUsed: breakdown.generalUnitsUsed,
+      generalDailyUnitsLimit: this.config.youtubeDailyQuotaLimit,
+      uploadCallsToday: breakdown.uploadCallsToday,
+      uploadDailyBucketLimit: this.config.youtubeDailyUploadLimit,
+      failedUploadAttemptsToday: breakdown.failedUploadAttemptsToday,
+      quotaExhausted,
+      quotaWindowStartIso,
+      nextResetAtIso
     };
   }
 
-  private async assertQuotaAvailable(unitsNeeded: number): Promise<void> {
-    const used = await this.repo.getDailyApiQuotaUsed('youtube_data_api_v3', getUtcDayStartIso());
-    if (used + unitsNeeded > this.config.youtubeDailyQuotaLimit) {
+  async assertQuotaAvailable(unitsNeeded: number, uploadCallsNeeded = 0): Promise<void> {
+    const summary = await this.getQuotaSummary();
+    if (summary.generalDailyUnitsUsed + unitsNeeded > summary.generalDailyUnitsLimit) {
       throw new OAuthServiceError(
         429,
         'YOUTUBE_QUOTA_GUARD_REACHED',
-        `YouTube Data API daily safety limit reached (${used}/${this.config.youtubeDailyQuotaLimit} units)`
+        `YouTube Data API general daily quota limit reached (${summary.generalDailyUnitsUsed}/${summary.generalDailyUnitsLimit} units)`
+      );
+    }
+    if (uploadCallsNeeded > 0 && summary.uploadCallsToday + uploadCallsNeeded > summary.uploadDailyBucketLimit) {
+      throw new OAuthServiceError(
+        429,
+        'YOUTUBE_UPLOAD_QUOTA_EXHAUSTED',
+        `YouTube Data API daily upload bucket limit reached (${summary.uploadCallsToday}/${summary.uploadDailyBucketLimit} videos.insert calls)`
       );
     }
   }
@@ -139,21 +226,25 @@ export class GoogleYouTubeService {
   async startAuthorization(
     userId: string,
     channelProfileId: string,
-    forceConsent = false
-  ): Promise<{ authorizationUrl: string; expiresAt: string }> {
+    forceConsent = false,
+    includeUploadScope = false
+  ): Promise<{ authorizationUrl: string; expiresAt: string; requestedScopes: string[] }> {
     const { clientId, redirectUri } = this.requireOAuthConfig();
     const channel = await this.repo.getChannelById(userId, channelProfileId);
     if (!channel) {
       throw new OAuthServiceError(404, 'NOT_FOUND', 'Channel profile not found');
     }
 
+    const requestedScopes = includeUploadScope
+      ? [YOUTUBE_REQUIRED_SCOPE, YOUTUBE_UPLOAD_SCOPE]
+      : [YOUTUBE_REQUIRED_SCOPE];
     const rawState = generateOpaqueToken();
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     await this.repo.createOAuthState({
       stateHash: hashToken(rawState),
       userId,
       channelProfileId,
-      requestedScopes: [YOUTUBE_REQUIRED_SCOPE],
+      requestedScopes,
       expiresAt
     });
     await this.repo.setChannelOAuthPending(userId, channelProfileId);
@@ -162,13 +253,13 @@ export class GoogleYouTubeService {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', YOUTUBE_REQUIRED_SCOPE);
+    url.searchParams.set('scope', requestedScopes.join(' '));
     url.searchParams.set('access_type', 'offline');
     url.searchParams.set('include_granted_scopes', 'true');
     url.searchParams.set('state', rawState);
 
-    // Avoid forcing repeated consent unless explicitly requested or refresh token is absent/invalid
-    if (forceConsent || channel.refreshTokenStatus !== 'valid') {
+    // Avoid forcing repeated consent unless explicitly requested, upload scope is newly added, or refresh token is absent/invalid
+    if (forceConsent || includeUploadScope || channel.refreshTokenStatus !== 'valid') {
       url.searchParams.set('prompt', 'consent');
     }
 
@@ -177,10 +268,10 @@ export class GoogleYouTubeService {
       severity: 'info',
       source: 'google_oauth',
       ipAddress: null,
-      details: { userId, channelProfileId }
+      details: { userId, channelProfileId, requestedScopes }
     });
 
-    return { authorizationUrl: url.toString(), expiresAt };
+    return { authorizationUrl: url.toString(), expiresAt, requestedScopes };
   }
 
   async handleCallback(params: {
@@ -286,20 +377,25 @@ export class GoogleYouTubeService {
     }
 
     const grantedScopes = (tokenJson.scope ?? '').split(/\s+/).filter(Boolean);
-    if (!grantedScopes.includes(YOUTUBE_REQUIRED_SCOPE)) {
+    const missingRequired = consumed.requestedScopes.filter((s) => !grantedScopes.includes(s));
+    if (!grantedScopes.includes(YOUTUBE_REQUIRED_SCOPE) || missingRequired.length > 0) {
       await this.revokeRawTokenQuietly(tokenJson.refresh_token ?? tokenJson.access_token);
       await this.repo.updateChannelOAuthState(userId, channelProfileId, {
         connectionStatus: 'PERMISSION_DENIED',
-        oauthErrorMessage: `Required scope ${YOUTUBE_REQUIRED_SCOPE} was not granted`
+        oauthErrorMessage: `Required scope(s) were not granted: ${missingRequired.join(', ') || YOUTUBE_REQUIRED_SCOPE}`
       });
       await safeRecordSecurityEvent(this.repo, this.logger, {
         eventType: 'OAUTH_MISSING_REQUIRED_SCOPE',
         severity: 'medium',
         source: 'google_oauth_callback',
         ipAddress: params.ipAddress ?? null,
-        details: { channelProfileId, grantedScopes }
+        details: { channelProfileId, grantedScopes, requestedScopes: consumed.requestedScopes }
       });
-      throw new OAuthServiceError(403, 'MISSING_REQUIRED_SCOPE', 'Required YouTube read-only scope was not granted');
+      throw new OAuthServiceError(
+        403,
+        missingRequired.includes(YOUTUBE_UPLOAD_SCOPE) ? 'MISSING_UPLOAD_SCOPE' : 'MISSING_REQUIRED_SCOPE',
+        `Required YouTube scope(s) not granted: ${missingRequired.join(', ') || YOUTUBE_REQUIRED_SCOPE}`
+      );
     }
 
     // Check refresh token (preserve existing encrypted refresh token if user re-consented without prompt=consent)
@@ -455,6 +551,74 @@ export class GoogleYouTubeService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Resolves a fresh server-side OAuth access token for publishing operations,
+   * verifying required scope presence and refreshing expired tokens via vault.
+   */
+  async getAuthorizedAccessToken(
+    userId: string,
+    channelProfileId: string,
+    requiredScope: string = YOUTUBE_UPLOAD_SCOPE,
+    forceRefresh = false
+  ): Promise<{ accessToken: string; grantedScopes: string[]; youtubeChannelId: string }> {
+    const row = await this.repo.getChannelWithSecrets(userId, channelProfileId);
+    if (!row) {
+      throw new OAuthServiceError(404, 'NOT_FOUND', 'Channel profile not found');
+    }
+    if (!row.oauthTokensEncrypted || row.channel.connectionStatus === 'DISCONNECTED') {
+      throw new OAuthServiceError(
+        401,
+        'REQUIRES_AUTHORIZATION',
+        'YouTube channel authorization is required before uploading'
+      );
+    }
+    let vault: EncryptedOAuthVault;
+    try {
+      vault = JSON.parse(
+        decryptSecret(row.oauthTokensEncrypted, this.config.tokenEncryptionKey)
+      ) as EncryptedOAuthVault;
+    } catch {
+      await this.repo.updateChannelOAuthState(userId, channelProfileId, {
+        connectionStatus: 'REAUTHORIZATION_REQUIRED',
+        refreshTokenStatus: 'missing',
+        oauthTokensEncrypted: null,
+        oauthErrorMessage: 'Stored OAuth vault could not be decrypted'
+      });
+      throw new OAuthServiceError(401, 'REAUTHORIZATION_REQUIRED', 'OAuth credentials corrupted or rotated');
+    }
+
+    if (!vault.grantedScopes.includes(requiredScope)) {
+      throw new OAuthServiceError(
+        403,
+        'MISSING_UPLOAD_SCOPE',
+        `Channel lacks required Google OAuth scope (${requiredScope}). Authorize upload access first.`
+      );
+    }
+
+    const expMs = vault.accessTokenExpiresAt ? Date.parse(vault.accessTokenExpiresAt) : 0;
+    const needsRefresh =
+      forceRefresh || !vault.accessToken || !Number.isFinite(expMs) || expMs - Date.now() <= 60_000;
+
+    let accessToken = vault.accessToken;
+    if (needsRefresh) {
+      const refreshed = await this.refreshAccessToken(userId, channelProfileId, vault);
+      accessToken = refreshed.accessToken;
+      vault = refreshed.updatedVault;
+    }
+    if (!accessToken || !row.channel.channelId) {
+      throw new OAuthServiceError(
+        401,
+        'REAUTHORIZATION_REQUIRED',
+        'Missing verified YouTube channel identity or valid access token'
+      );
+    }
+    return {
+      accessToken,
+      grantedScopes: vault.grantedScopes,
+      youtubeChannelId: row.channel.channelId
+    };
   }
 
   private async refreshAccessToken(

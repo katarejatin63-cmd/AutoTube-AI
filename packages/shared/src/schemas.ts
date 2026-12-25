@@ -25,7 +25,8 @@ export type RefreshTokenStatus = z.infer<typeof RefreshTokenStatusSchema>;
 
 export const StartYoutubeOAuthSchema = z.object({
   channelProfileId: z.string().uuid(),
-  forceConsent: z.boolean().default(false)
+  forceConsent: z.boolean().default(false),
+  includeUploadScope: z.boolean().default(false)
 });
 
 export const BootstrapOwnerSchema = z.object({
@@ -200,7 +201,8 @@ export const CreateTaskSchema = z.object({
       'media_voice_job',
       'media_visual_job',
       'media_subtitle_job',
-      'video_render_job'
+      'video_render_job',
+      'youtube_upload_job'
     ])
     .default('manual'),
   idempotencyKey: z.string().trim().min(4).max(128),

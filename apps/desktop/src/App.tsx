@@ -29,6 +29,7 @@ import { ChannelBrainView } from './components/ChannelBrainView';
 import { ChannelsView } from './components/ChannelsView';
 import { ContentStudioView } from './components/ContentStudioView';
 import { MediaStudioView } from './components/MediaStudioView';
+import { PublishingCalendarView } from './components/PublishingCalendarView';
 import { VideoStudioView } from './components/VideoStudioView';
 import { PhaseModuleNotice } from './components/PhaseModuleNotice';
 import { ShieldView } from './components/ShieldView';
@@ -410,15 +411,9 @@ export function App() {
           )}
 
           {section === 'calendar' && (
-            <PhaseModuleNotice
-              title="Publishing Calendar"
-              phase="Phase 7"
-              status="NOT STARTED"
-              summary="Scheduled YouTube publications, upload states, and retry/failure recovery visibility activate in Phase 7."
-              plannedCapabilities={[
-                'Timezone-aware publication schedule linked to YouTube Data API v3',
-                'Idempotent resumable uploads preventing duplicate video publication'
-              ]}
+            <PublishingCalendarView
+              channels={overview?.channels ?? []}
+              onRefreshDashboard={refreshDashboardData}
             />
           )}
 

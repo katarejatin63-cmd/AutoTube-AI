@@ -27,6 +27,7 @@ import {
   MemoryConfirmationStatus,
   MemoryCorrectionEntry,
   ProfileSource,
+  type PublicationScheduleState,
   PublishingMode,
   RefreshTokenStatus,
   type RenderFormat,
@@ -59,10 +60,17 @@ import {
   TaskState,
   TopicIdeaRecord,
   TopicIdeaStatus,
+  type UploadJobState,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
-  WorkerHeartbeatRecord
+  WorkerHeartbeatRecord,
+  type YoutubeMetadataInput,
+  type YoutubePrivacyStatus,
+  type YoutubePublicationScheduleRecord,
+  type YoutubeUploadAttemptRecord,
+  type YoutubeUploadEventRecord,
+  type YoutubeUploadJobRecord
 } from '@autotube/shared';
 import type { StorageObjectRecord } from './types.js';
 
@@ -829,6 +837,109 @@ export function mapRenderJobRow(row: Record<string, unknown>): RenderJobRecord {
   };
 }
 
+export function mapYoutubeUploadJobRow(row: Record<string, unknown>): YoutubeUploadJobRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    verifiedYoutubeChannelId: row.verified_youtube_channel_id ? String(row.verified_youtube_channel_id) : null,
+    projectId: String(row.project_id),
+    renderJobId: String(row.render_job_id),
+    outputAssetId: String(row.output_asset_id),
+    thumbnailAssetId: row.thumbnail_asset_id ? String(row.thumbnail_asset_id) : null,
+    taskId: row.task_id ? String(row.task_id) : null,
+    idempotencyKey: String(row.idempotency_key),
+    state: String(row.state) as UploadJobState,
+    publishingMode: String(row.publishing_mode) as 'approval' | 'autopilot',
+    metadata: parseJsonColumn<YoutubeMetadataInput>(row.metadata_json, {
+      title: 'Untitled',
+      description: '',
+      tags: [],
+      categoryId: '27',
+      defaultLanguage: 'en',
+      privacyStatus: 'private',
+      timezone: 'Asia/Kolkata',
+      madeForKids: false
+    }),
+    metadataRevision: Number(row.metadata_revision ?? 1),
+    approvedByUserId: row.approved_by_user_id ? String(row.approved_by_user_id) : null,
+    approvedAt: row.approved_at ? toIsoString(row.approved_at) : null,
+    youtubeVideoId: row.youtube_video_id ? String(row.youtube_video_id) : null,
+    hasResumableSession: Boolean(row.resumable_session_encrypted),
+    bytesUploaded: Number(row.bytes_uploaded ?? 0),
+    totalBytes: Number(row.total_bytes ?? 0),
+    chunkSizeBytes: Number(row.chunk_size_bytes ?? 1048576),
+    privacyStatus: String(row.privacy_status ?? 'private') as YoutubePrivacyStatus,
+    scheduledPublishAt: row.scheduled_publish_at ? toIsoString(row.scheduled_publish_at) : null,
+    timezone: String(row.timezone ?? 'Asia/Kolkata'),
+    verificationEvidence: row.verification_evidence_json
+      ? parseJsonColumn<Record<string, unknown> | null>(row.verification_evidence_json, null)
+      : null,
+    workerId: row.worker_id ? String(row.worker_id) : null,
+    leaseExpiresAt: row.lease_expires_at ? toIsoString(row.lease_expires_at) : null,
+    retryCount: Number(row.retry_count ?? 0),
+    maxRetries: Number(row.max_retries ?? 3),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    paused: Boolean(row.paused),
+    stateHistory: parseJsonColumn<YoutubeUploadJobRecord['stateHistory']>(row.state_history_json, []),
+    isLiveYoutubeVerified: Boolean(row.is_live_youtube_verified),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapYoutubePublicationScheduleRow(row: Record<string, unknown>): YoutubePublicationScheduleRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    uploadJobId: String(row.upload_job_id),
+    verifiedYoutubeChannelId: row.verified_youtube_channel_id ? String(row.verified_youtube_channel_id) : null,
+    youtubeVideoId: row.youtube_video_id ? String(row.youtube_video_id) : null,
+    scheduledDate: String(row.scheduled_date),
+    scheduledTime: String(row.scheduled_time),
+    timezone: String(row.timezone),
+    scheduledUtcAt: toIsoString(row.scheduled_utc_at),
+    publicationState: String(row.publication_state) as PublicationScheduleState,
+    retryCount: Number(row.retry_count ?? 0),
+    lastCheckedAt: row.last_checked_at ? toIsoString(row.last_checked_at) : null,
+    verificationNotes: row.verification_notes ? String(row.verification_notes) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapYoutubeUploadAttemptRow(row: Record<string, unknown>): YoutubeUploadAttemptRecord {
+  return {
+    id: String(row.id),
+    uploadJobId: String(row.upload_job_id),
+    attemptNumber: Number(row.attempt_number ?? 1),
+    workerId: row.worker_id ? String(row.worker_id) : null,
+    startedAt: toIsoString(row.started_at),
+    finishedAt: row.finished_at ? toIsoString(row.finished_at) : null,
+    bytesTransferred: Number(row.bytes_transferred ?? 0),
+    totalBytes: Number(row.total_bytes ?? 0),
+    httpStatus: row.http_status !== null && row.http_status !== undefined ? Number(row.http_status) : null,
+    status: String(row.status) as YoutubeUploadAttemptRecord['status'],
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null
+  };
+}
+
+export function mapYoutubeUploadEventRow(row: Record<string, unknown>): YoutubeUploadEventRecord {
+  return {
+    id: String(row.id),
+    uploadJobId: String(row.upload_job_id),
+    fromState: row.from_state ? (String(row.from_state) as UploadJobState) : null,
+    toState: String(row.to_state) as UploadJobState,
+    actor: String(row.actor),
+    note: row.note ? String(row.note) : null,
+    details: parseJsonColumn<Record<string, unknown>>(row.details_json, {}),
+    createdAt: toIsoString(row.created_at)
+  };
+}
+
 export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Cloud API & Auth Foundation',
@@ -873,9 +984,15 @@ export const PHASE1_MODULE_STATUSES = [
     note: 'Storyboard-driven 16:9/9:16 FFmpeg rendering (ECO/STANDARD), Hindi ASS subtitles, transitions, audio mix, poster extraction & FFprobe QA gate (remote cloud worker UNVERIFIED).'
   },
   {
-    module: 'Publishing & Analytics Intelligence',
-    phase: 'Phase 7–8',
+    module: 'YouTube Publishing & Scheduling Engine',
+    phase: 'Phase 7',
+    status: 'IMPLEMENTED' as const,
+    note: 'Incremental youtube.upload OAuth, resumable upload engine, metadata validation, Approval/Autopilot bounds & timezone schedules (live YouTube upload REQUIRES_AUTHORIZATION).'
+  },
+  {
+    module: 'Analytics Intelligence',
+    phase: 'Phase 8',
     status: 'NOT STARTED' as const,
-    note: 'Approval/Autopilot upload & YouTube analytics planned for Phases 7–8.'
+    note: 'YouTube Analytics API metrics and learning loop planned for Phase 8.'
   }
 ];

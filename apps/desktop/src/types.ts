@@ -27,7 +27,7 @@ export interface DesktopBridge {
   }>;
   openExternalOAuth: (url: string) => Promise<{ ok: boolean }>;
   apiRequest: (args: {
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     path: string;
     body?: unknown;
     includeAuth?: boolean;
