@@ -37,6 +37,7 @@ export interface AppConfig {
   githubSkillsToken: string | null;
   ai: {
     defaultProvider: 'auto' | 'gemini' | 'openrouter' | 'none';
+    externalProvidersEnabled: boolean;
     geminiApiKey: string | null;
     geminiModel: string | null;
     geminiFreeTierConfirmed: boolean;
@@ -194,6 +195,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         env.AI_DEFAULT_PROVIDER === 'none'
           ? env.AI_DEFAULT_PROVIDER
           : 'auto',
+      // Adapters remain modular but disabled by default until a provider is independently verified eligible and compliant.
+      externalProvidersEnabled: env.AI_EXTERNAL_PROVIDERS_VERIFIED === 'true',
       geminiApiKey: env.GEMINI_API_KEY?.trim() || null,
       geminiModel: env.GEMINI_MODEL?.trim() || null,
       geminiFreeTierConfirmed: env.GEMINI_FREE_TIER_CONFIRMED === 'true',

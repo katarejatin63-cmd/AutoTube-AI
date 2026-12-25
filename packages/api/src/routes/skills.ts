@@ -418,6 +418,7 @@ export function createSkillsRouter({
       if (!gatewayRes.ok) {
         res.status(gatewayRes.statusCode).json({
           error: gatewayRes.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          outputOrigin: gatewayRes.outputOrigin,
           message: gatewayRes.message ?? 'AI inference provider unavailable',
           provider: providerStatus,
           execution
@@ -427,8 +428,10 @@ export function createSkillsRouter({
 
       res.json({
         provider: providerStatus,
+        outputOrigin: gatewayRes.outputOrigin,
         inference: {
           status: 'completed',
+          outputOrigin: gatewayRes.outputOrigin,
           providerId: gatewayRes.providerId,
           modelId: gatewayRes.modelId,
           isFixture: gatewayRes.isFixture,

@@ -1,11 +1,14 @@
 import type { z } from 'zod';
-import type {
-  AiErrorCode,
-  AiOperation,
-  AiProviderStatus,
-  ChannelMemoryRecord,
-  ChannelRecord,
-  SkillRecord
+import {
+  redactString,
+  resolveOutputOrigin,
+  type AiErrorCode,
+  type AiOperation,
+  type AiProviderStatus,
+  type ChannelMemoryRecord,
+  type ChannelRecord,
+  type OutputOriginStatus,
+  type SkillRecord
 } from '@autotube/shared';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
@@ -38,6 +41,7 @@ export interface GatewayTextResult {
   providerId: string;
   modelId: string;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   text?: string;
   inputTokens: number;
   outputTokens: number;
@@ -140,7 +144,10 @@ export function buildGovernedPrompt(params: {
   }
 
   userParts.push(params.userPrompt);
-  return { systemPrompt: systemParts.join('\n\n'), userPrompt: userParts.join('\n\n') };
+  return {
+    systemPrompt: redactString(systemParts.join('\n\n')),
+    userPrompt: redactString(userParts.join('\n\n'))
+  };
 }
 
 export class AiProviderGateway {
@@ -181,19 +188,36 @@ export class AiProviderGateway {
     }
 
     this.injectedSingleProvider = null;
-    const gemini = new GeminiFreeAiProvider({
-      apiKey: options.config.ai.geminiApiKey,
-      modelId: options.config.ai.geminiModel,
-      freeTierConfirmed: options.config.ai.geminiFreeTierConfirmed,
-      fetchImpl: options.fetchImpl
-    });
-    const openRouter = new OpenRouterFreeAiProvider({
-      apiKey: options.config.ai.openRouterApiKey,
-      modelId: options.config.ai.openRouterModel,
-      fetchImpl: options.fetchImpl
-    });
-    this.providers.set(gemini.id, gemini);
-    this.providers.set(openRouter.id, openRouter);
+    if (options.config.ai.externalProvidersEnabled) {
+      const gemini = new GeminiFreeAiProvider({
+        apiKey: options.config.ai.geminiApiKey,
+        modelId: options.config.ai.geminiModel,
+        freeTierConfirmed: options.config.ai.geminiFreeTierConfirmed,
+        fetchImpl: options.fetchImpl
+      });
+      const openRouter = new OpenRouterFreeAiProvider({
+        apiKey: options.config.ai.openRouterApiKey,
+        modelId: options.config.ai.openRouterModel,
+        fetchImpl: options.fetchImpl
+      });
+      this.providers.set(gemini.id, gemini);
+      this.providers.set(openRouter.id, openRouter);
+    } else {
+      // Keep modular adapters visibly disabled pending independent eligibility and compliance verification.
+      const gemini = new GeminiFreeAiProvider({
+        apiKey: null,
+        modelId: null,
+        freeTierConfirmed: false,
+        fetchImpl: options.fetchImpl
+      });
+      const openRouter = new OpenRouterFreeAiProvider({
+        apiKey: null,
+        modelId: null,
+        fetchImpl: options.fetchImpl
+      });
+      this.providers.set(gemini.id, gemini);
+      this.providers.set(openRouter.id, openRouter);
+    }
   }
 
   private getLimits() {
@@ -253,6 +277,16 @@ export class AiProviderGateway {
     return this.nullProvider;
   }
 
+  private computeAvailabilityState(p: AiInferenceProvider, blocked: boolean): AiProviderStatus['availabilityState'] {
+    if (blocked) return 'BLOCKED';
+    if (p.mode === 'deterministic_test_fixture') return 'MOCK_TEST_ONLY';
+    if (p.id === 'unconfigured_zero_cost') return 'BLOCKED';
+    if (!this.injectedSingleProvider && !this.config.ai.externalProvidersEnabled) {
+      return 'DISABLED_PENDING_COMPLIANCE';
+    }
+    return p.isConfigured() ? 'READY' : 'BLOCKED';
+  }
+
   async getActiveProviderStatus(requestedProviderId?: string): Promise<AiProviderStatus> {
     const active = this.selectProvider(requestedProviderId);
     const [state, usage] = await Promise.all([
@@ -260,10 +294,16 @@ export class AiProviderGateway {
       this.getUsageWindowTotals()
     ]);
     const base = active.getStatus();
+    const blocked = Boolean(state?.blocked);
     return {
       ...base,
-      blocked: Boolean(state?.blocked),
-      blockedReason: state?.blockedReason ?? null,
+      availabilityState: this.computeAvailabilityState(active, blocked),
+      blocked,
+      blockedReason:
+        state?.blockedReason ??
+        (!this.injectedSingleProvider && !this.config.ai.externalProvidersEnabled
+          ? 'External providers disabled pending independent eligibility and compliance verification. Live inference is BLOCKED.'
+          : null),
       limits: this.getLimits(),
       usage
     };
@@ -288,10 +328,21 @@ export class AiProviderGateway {
     for (const p of this.providers.values()) {
       const state = stateMap.get(p.id);
       const usage = await this.getUsageWindowTotals(p.id);
+      const blocked = Boolean(state?.blocked);
+      const disabledCompliance =
+        !this.injectedSingleProvider &&
+        !this.config.ai.externalProvidersEnabled &&
+        p.id !== 'unconfigured_zero_cost' &&
+        p.mode !== 'deterministic_test_fixture';
       list.push({
         ...p.getStatus(),
-        blocked: Boolean(state?.blocked),
-        blockedReason: state?.blockedReason ?? null,
+        availabilityState: this.computeAvailabilityState(p, blocked),
+        blocked,
+        blockedReason:
+          state?.blockedReason ??
+          (disabledCompliance
+            ? 'Adapter modularized but disabled pending independent eligibility and compliance verification.'
+            : null),
         limits,
         usage
       });
@@ -300,8 +351,9 @@ export class AiProviderGateway {
     if (list.length === 0) {
       list.push({
         ...this.nullProvider.getStatus(),
+        availabilityState: 'BLOCKED',
         blocked: false,
-        blockedReason: null,
+        blockedReason: 'Live inference is BLOCKED: no eligible provider enabled.',
         limits,
         usage: globalUsage
       });
@@ -349,6 +401,7 @@ export class AiProviderGateway {
         providerId: context.requestedProviderId,
         modelId: 'unknown',
         isFixture: false,
+        outputOrigin: 'AI_PROVIDER_NOT_CONFIGURED',
         inputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
@@ -383,6 +436,7 @@ export class AiProviderGateway {
         providerId: provider.id,
         modelId: provider.modelId ?? 'unset',
         isFixture: false,
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         inputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
@@ -416,6 +470,10 @@ export class AiProviderGateway {
         providerId: provider.id,
         modelId: provider.modelId ?? 'unset',
         isFixture: false,
+        outputOrigin:
+          eligErr.code === 'AI_PROVIDER_NOT_CONFIGURED'
+            ? 'AI_PROVIDER_NOT_CONFIGURED'
+            : 'AI_PROVIDER_UNAVAILABLE',
         inputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
@@ -458,6 +516,7 @@ export class AiProviderGateway {
         providerId: provider.id,
         modelId: provider.modelId ?? 'unset',
         isFixture: provider.mode === 'deterministic_test_fixture',
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         inputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
@@ -493,6 +552,7 @@ export class AiProviderGateway {
         providerId: provider.id,
         modelId: provider.modelId ?? 'unset',
         isFixture: provider.mode === 'deterministic_test_fixture',
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         inputTokens: estInputTokens,
         outputTokens: 0,
         totalTokens: estInputTokens,
@@ -528,6 +588,7 @@ export class AiProviderGateway {
           providerId: provider.id,
           modelId: provider.modelId ?? 'unset',
           isFixture: false,
+          outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
           inputTokens: 0,
           outputTokens: 0,
           totalTokens: 0,
@@ -544,6 +605,7 @@ export class AiProviderGateway {
           providerId: provider.id,
           modelId: provider.modelId ?? 'unset',
           isFixture: false,
+          outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
           inputTokens: 0,
           outputTokens: 0,
           totalTokens: 0,
@@ -591,6 +653,11 @@ export class AiProviderGateway {
           providerId: res.providerId,
           modelId: res.modelId,
           isFixture: res.isFixture,
+          outputOrigin: resolveOutputOrigin({
+            isFixture: res.isFixture,
+            providerId: res.providerId,
+            status: 'completed'
+          }),
           text: res.text,
           inputTokens: res.inputTokens,
           outputTokens: res.outputTokens,
@@ -661,6 +728,12 @@ export class AiProviderGateway {
       providerId: finalRes.providerId,
       modelId: finalRes.modelId,
       isFixture: finalRes.isFixture,
+      outputOrigin: resolveOutputOrigin({
+        isFixture: finalRes.isFixture,
+        providerId: finalRes.providerId,
+        status: finalRes.blockProvider ? 'blocked' : 'failed',
+        errorCode: finalRes.errorCode ?? 'AI_PROVIDER_UNAVAILABLE'
+      }),
       inputTokens: finalRes.inputTokens,
       outputTokens: finalRes.outputTokens,
       totalTokens: finalRes.totalTokens,
@@ -694,6 +767,7 @@ export class AiProviderGateway {
       return {
         ...res,
         ok: false,
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         rawText: res.text,
         errorCode: 'AI_PROVIDER_INVALID_RESPONSE',
         message: 'AI provider returned non-JSON response where structured output was required',
@@ -708,6 +782,7 @@ export class AiProviderGateway {
       return {
         ...res,
         ok: false,
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         rawText: res.text,
         errorCode: 'AI_PROVIDER_INVALID_RESPONSE',
         message: 'AI provider returned malformed JSON',
@@ -720,6 +795,7 @@ export class AiProviderGateway {
       return {
         ...res,
         ok: false,
+        outputOrigin: 'AI_PROVIDER_UNAVAILABLE',
         rawText: res.text,
         errorCode: 'AI_PROVIDER_INVALID_RESPONSE',
         message: `AI JSON failed schema validation: ${validated.error.issues

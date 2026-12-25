@@ -548,7 +548,10 @@ export const apiClient = {
   updateClaimVerification: (
     projectId: string,
     claimId: string,
-    payload: { status: 'qualified' | 'excluded' | 'uncertain' | 'missing_evidence'; resolutionNote: string }
+    payload: {
+      status: 'MANUALLY_CONFIRMED' | 'INSUFFICIENT_EVIDENCE' | 'SOURCE_CONFLICT';
+      resolutionNote: string;
+    }
   ) => request<{ claim: ClaimVerificationRecord }>('PATCH', `/api/v1/content/projects/${projectId}/claims/${claimId}`, payload),
 
   listGenerationHistory: (channelId: string) =>

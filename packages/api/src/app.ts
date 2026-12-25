@@ -7,7 +7,7 @@ import type { StorageRepository } from './db/types.js';
 import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
 import { AiProviderGateway } from './ai/aiGateway.js';
 import type { AiInferenceProvider } from './ai/providerAdapter.js';
-import type { ResearchFetchLike } from './research/researchEngine.js';
+import type { DnsLookupFn, ResearchFetchLike } from './research/researchEngine.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createBrainRouter } from './routes/brain.js';
@@ -46,6 +46,7 @@ export interface CreateAppOptions {
   fetchImpl?: FetchLike;
   skillFetchImpl?: SkillFetchLike;
   researchFetchImpl?: ResearchFetchLike;
+  researchDnsLookupImpl?: DnsLookupFn;
   aiFetchImpl?: typeof fetch;
   aiProvider?: AiInferenceProvider;
   aiProviders?: AiInferenceProvider[];
@@ -59,6 +60,7 @@ export function createApp({
   fetchImpl,
   skillFetchImpl,
   researchFetchImpl,
+  researchDnsLookupImpl,
   aiFetchImpl,
   aiProvider,
   aiProviders,
@@ -145,7 +147,13 @@ export function createApp({
   app.use('/api/v1/ai', createAiRouter({ repo, logger, gateway: aiGateway }));
   app.use(
     '/api/v1/content',
-    createContentRouter({ repo, logger, gateway: aiGateway, researchFetchImpl })
+    createContentRouter({
+      repo,
+      logger,
+      gateway: aiGateway,
+      researchFetchImpl,
+      researchDnsLookupImpl
+    })
   );
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));

@@ -1,28 +1,29 @@
-# TEST_REPORT.md — Executable Acceptance & Phase 4 Verification Log
+# TEST_REPORT.md — Executable Acceptance & Phase 4.1 Verification Log
 
 Tests are recorded **only after execution** with exact environment, command, expected outcome, observed output, and limitations.
 
-## Execution Environment (2026-12-25, Phase 4 Post-Edit)
+## Execution Environment (2026-12-25, Phase 4.1 Post-Edit)
 - **Host OS:** Microsoft Windows 10 (`x64`)
 - **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1`, Electron `36.9.5`
-- **Commands Executed After Final Code Edit:**
+- **Commands Executed After Final Source Edit:**
   - `pnpm typecheck` — passed (exit `0`) across `@autotube/shared`, `@autotube/api`, `@autotube/worker`, and `@autotube/desktop` (React + Electron `tsconfig`).
-  - `pnpm build` — passed (exit `0`) across all 4 packages (`dist/assets/index-DnMPu3jB.js` `343.88 kB`, `build:electron` succeeded).
-  - `pnpm test` — passed (**28/28 tests**, exit `0`):
-    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed**.
-    - `@autotube/api`: **22/22 passed** (`phase4ContentEngine.test.ts` 4/4 + `phase3BrainSkills.test.ts` 6/6 + `api.test.ts` 7/7 + `youtubeOAuth.test.ts` 5/5).
-    - `@autotube/worker` (`src/worker.test.ts`): **3/3 passed**.
-  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): Cloud API (`127.0.0.1:4567`, `sqlite-dev`) `200 ok`, `packages/worker/dist/index.js --once` `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`).
-  - Desktop Bundle Secret Scan (`apps/desktop/dist/assets/index-DnMPu3jB.js`): `0` real secret values (`AIza`, `ghp_`, `github_pat_`, `sk-or-`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc. absent); only UI label strings (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`).
+  - `pnpm build` — passed (exit `0`) across all 4 packages (`dist/assets/index-f2qbkqCi.js` `345.72 kB` / `345722` bytes, `build:electron` succeeded).
+  - `pnpm test` — passed (**33/33 tests** across `7` files, exit `0`):
+    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed** (`7.35s`).
+    - `@autotube/api`: **27/27 passed** (`5` files, `17.38s`): `api.test.ts` (`7/7`), `youtubeOAuth.test.ts` (`5/5`), `phase3BrainSkills.test.ts` (`6/6`), `phase4ContentEngine.test.ts` (`4/4`), `phase4_1Hardening.test.ts` (`5/5`).
+    - `@autotube/worker` (`src/worker.test.ts`): **3/3 passed** (`10.83s`).
+  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): Cloud API (`sqlite-dev`) `200 ok`, `packages/worker/dist/index.js --once` `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`, `health.ok: true`).
+  - Desktop Bundle Secret Scan (`apps/desktop/dist/assets/index-f2qbkqCi.js`): `0` real secret values (`AIza...`, `sk-or-v1-...`, `ghp_...`, `github_pat_`, `ya29...`, `1//...`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `WORKER_SHARED_SECRET`, `SCHEDULER_SHARED_SECRET`, `TOKEN_ENCRYPTION_KEY` absent); only UI label strings (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`).
 
-## Phase 4 Test Matrix (Mocked/Fixture vs Live Inference)
+## Phase 4.1 Hardening Test Matrix
 
 | Test / Requirement | Mode | Status | Observed Evidence & Limitations |
 |---|---|---|---|
-| Free-tier eligibility, OpenRouter `:free` allowlist, paid-model rejection & missing credentials | Unit + Local API | PASSED | Rejected `openai/gpt-4o`, `anthropic/claude-sonnet-4.5`, `gemini-4-carbon`, `gemini-2.5-pro`, empty `GEMINI_MODEL`, and unconfirmed `GEMINI_FREE_TIER_CONFIRMED=false`; unconfigured gateway returned `503 AI_PROVIDER_NOT_CONFIGURED`. |
-| HTTP `402` persistent billing block, `429` bounded retry, daily quota cap, timeout, token budget & secret redaction | Mocked `aiFetchImpl` | PASSED (Mocked) | Transient `429` retried once and succeeded; daily quota `429` returned `AI_PROVIDER_QUOTA_EXHAUSTED` without retry; `AbortError` returned `503 AI_PROVIDER_TIMEOUT`; local `AI_DAILY_REQUEST_LIMIT=3` blocked before fetch; `AI_MAX_JOB_TOKENS=200` rejected oversized prompt; HTTP `402` persisted `AI_PROVIDER_BILLING_BLOCKED`, logged Shield critical event, blocked subsequent call without network hit, cleared cleanly via owner endpoint, and never leaked `sk-or-v1-...` key. |
-| Research Engine: SSRF block, HTML/RSS parsing, prompt-injection sanitization & deterministic claim verification | Mocked `researchFetchImpl` | PASSED (Mocked) | Blocked `127.0.0.1`, `169.254.169.254`, `file:///etc/passwd`; recorded HTTP `403` as `blocked`; parsed HTML title/date/excerpt + SHA-256 + `[REDACTED_INJECTION_PHRASE]`; parsed RSS 2.0 item (`ISRO Aditya-L1 Update`); claim verifier returned `supported` (`4.3 microns`), `conflicting` (`9.8 microns` vs `4.3` even with matching `2025`), and `missing_evidence`. |
-| End-to-end fixture workflow: confirmed-only memory, duplicate guard, immutable scripts, section regen, storyboard, malformed JSON & DB restart persistence | Local SQLite File + `DeterministicFixtureAiProvider` | PASSED (Fixture) | Verified prompt contained `CONFIRMED_RULE_ALPHA` and excluded `UNVERIFIED_RULE_BETA`; approved candidate created project; duplicate approval blocked (`409`); script v1 generated/approved with `supported` claim; section regen created draft v2 without overwriting approved v1; claim updated to `qualified`; storyboard generated (`2` scenes, `120s`, `0%` variance); malformed non-JSON returned `502 AI_PROVIDER_INVALID_RESPONSE`; full persistence verified after DB close & reopen. |
-| Live External Free AI Inference (`GeminiFreeAiProvider` / `OpenRouterFreeAiProvider`) | Live External API | `BLOCKED` / `REQUIRES AUTHORIZATION` | Neither `GEMINI_API_KEY` nor `OPENROUTER_API_KEY` is set in the workspace environment; zero live LLM requests were sent and zero fabricated outputs were claimed. |
+| Unconditional `NullFreeAiProvider` default & disabled external adapters | Unit + Local API | PASSED | `createDefaultAiProvider(envWithKeys)` returned `unconfigured_zero_cost` (`availabilityState: 'BLOCKED'`). Without `AI_EXTERNAL_PROVIDERS_VERIFIED=true`, `gemini_free_tier` and `openrouter_free` reported `configured: false` and `DISABLED_PENDING_COMPLIANCE` even when API keys and confirmation flags were supplied. Generation returned `503 AI_PROVIDER_NOT_CONFIGURED` with `outputOrigin: 'AI_PROVIDER_NOT_CONFIGURED'` and zero `completed` history rows. |
+| Exact `outputOrigin` status matrix & failed-inference history honesty | Unit + Local API (Offline Mocks/Fixtures) | PASSED (Mocked/Fixture) | Verified `RESEARCH_ONLY`, `AI_PROVIDER_NOT_CONFIGURED` (`status: 'not_configured'`), `AI_PROVIDER_UNAVAILABLE` (`status: 'failed'`, never `completed`), `DETERMINISTIC_FIXTURE`, `MANUALLY_EDITED` (`status: 'manual_edit'`), and mocked-transport `REAL_AI_GENERATED` (`AI_EXTERNAL_PROVIDERS_VERIFIED='true'`, strictly offline mock — NOT live inference). |
+| Exact claim verification statuses & anti-spoof guard | Unit + Local API | PASSED | Verified `INSUFFICIENT_EVIDENCE` (incl. empty source list), `SOURCE_OVERLAP_FOUND` (explicitly containing `NOT independent`), `NUMERIC_CONFLICT_DETECTED` (`7.9` vs `4.3`), `SOURCE_CONFLICT` (`never detected` vs `detected`), and `MANUALLY_CONFIRMED`. `PATCH /claims/:claimId` attempting `INDEPENDENTLY_VERIFIED` returned `400 VALIDATION_ERROR`. |
+| Adversarial SSRF, obfuscated IPs, IPv6-mapped, DNS-to-private, redirects & byte caps | Unit + Mocked DNS/Fetch + Local API | PASSED (Offline) | Blocked all `34` adversarial URLs (loopback, `127.1`, decimal/hex/octal IPs, RFC1918, CGNAT, AWS/GCP/Azure/Alibaba metadata, `.localhost`/`.local`/`.internal`, IPv6 `::1`/`fc00`/`fd00:ec2::254`/`fe80`/`::ffff:127.0.0.1`/`::ffff:7f00:1`/`::ffff:a9fe:a9fe`, userinfo, `%2e`/`%2f`/`%5c`/`%40`/`%00`/`\`, `:6379`/`:4000`). Allowed public IPv4/IPv6. Rejected mixed DNS containing `169.254.169.254`, redirect to metadata, HTTPS→HTTP downgrade, `>3` redirect hops, and `>512 KB` header/body caps. Route-level DNS-to-private test skipped `fetchImpl` and recorded `invalid_url` (`SSRF_BLOCKED`). |
+| Prompt & excerpt secret redaction | Unit | PASSED | `sanitizeUntrustedExcerpt`, `buildGovernedPrompt`, and `buildSafeSkillPrompt` stripped `ya29.*`, `1//*`, `AIza...`, `sk-or-v1-...`, `Bearer ...`, `postgres://user:pass@...`, and neutralized injection phrases (`[REDACTED_INJECTION_PHRASE]`). |
+| Live External Free AI Inference (`gemini_free_tier` / `openrouter_free`) | Live External API | **`BLOCKED`** | External adapters stay disabled pending independent eligibility and compliance verification; zero live LLM requests sent and zero fabricated outputs claimed. |
 | Live PostgreSQL Migration `005` Execution | Live PostgreSQL | `REQUIRES AUTHORIZATION` | Migration SQL authored and mirrored in SQLite dev/test; live `DATABASE_URL` is unset locally. |
-| Regression Suite (Phases 0–3) | Real local runtime + FFmpeg 9.1 + Mocks | PASSED (24/24 prior tests) | All 3 shared, 7 Phase 1/1.1, 5 OAuth, 6 Phase 3, and 3 worker/FFmpeg tests pass cleanly. |
+| Regression Suite (Phases 0–4) | Local Runtime + FFmpeg 9.1 + Mocks/Fixtures | PASSED (`28/28` prior tests updated to Phase 4.1 statuses) | `shared` (`3/3`), `api.test.ts` (`7/7`), `youtubeOAuth.test.ts` (`5/5`), `phase3BrainSkills.test.ts` (`6/6`), `phase4ContentEngine.test.ts` (`4/4` with `15s` timeout on full restart fixture), `worker` (`3/3`). |

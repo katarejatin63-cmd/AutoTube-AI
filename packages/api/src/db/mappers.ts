@@ -1,5 +1,6 @@
-import type {
-  AiProviderStateRecord,
+import {
+  resolveOutputOrigin,
+  type AiProviderStateRecord,
   AiUsageRecord,
   ChannelBranding,
   ChannelConfigInput,
@@ -495,6 +496,12 @@ export function mapResearchSessionRow(
     providerId: row.provider_id ? String(row.provider_id) : null,
     modelId: row.model_id ? String(row.model_id) : null,
     isFixture: Boolean(row.is_fixture),
+    outputOrigin: resolveOutputOrigin({
+      isFixture: Boolean(row.is_fixture),
+      providerId: row.provider_id ? String(row.provider_id) : null,
+      status: String(row.status ?? ''),
+      researchOnly: !row.provider_id || row.status === 'sources_collected' || row.status === 'partial_sources'
+    }),
     sources,
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at)
@@ -523,6 +530,11 @@ export function mapContentCandidateRow(row: Record<string, unknown>): ContentCan
     providerId: row.provider_id ? String(row.provider_id) : null,
     modelId: row.model_id ? String(row.model_id) : null,
     isFixture: Boolean(row.is_fixture),
+    outputOrigin: resolveOutputOrigin({
+      isFixture: Boolean(row.is_fixture),
+      providerId: row.provider_id ? String(row.provider_id) : null,
+      status: String(row.status ?? '')
+    }),
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at)
   };
@@ -560,6 +572,11 @@ export function mapScriptVersionRow(row: Record<string, unknown>): ScriptVersion
     modelId: row.model_id ? String(row.model_id) : null,
     skillId: row.skill_id ? String(row.skill_id) : null,
     isFixture: Boolean(row.is_fixture),
+    outputOrigin: resolveOutputOrigin({
+      isFixture: Boolean(row.is_fixture),
+      providerId: row.provider_id ? String(row.provider_id) : null,
+      status: String(row.status ?? '')
+    }),
     notes: row.notes ? String(row.notes) : null,
     createdAt: toIsoString(row.created_at),
     approvedAt: row.approved_at ? toIsoString(row.approved_at) : null
@@ -579,12 +596,26 @@ export function mapStoryboardRow(row: Record<string, unknown>): StoryboardRecord
     providerId: row.provider_id ? String(row.provider_id) : null,
     modelId: row.model_id ? String(row.model_id) : null,
     isFixture: Boolean(row.is_fixture),
+    outputOrigin: resolveOutputOrigin({
+      isFixture: Boolean(row.is_fixture),
+      providerId: row.provider_id ? String(row.provider_id) : null
+    }),
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at)
   };
 }
 
 export function mapClaimVerificationRow(row: Record<string, unknown>): ClaimVerificationRecord {
+  const rawStatus = String(row.status ?? 'INSUFFICIENT_EVIDENCE');
+  const legacyMap: Record<string, ClaimVerificationStatus> = {
+    supported: 'SOURCE_OVERLAP_FOUND',
+    conflicting: 'SOURCE_CONFLICT',
+    missing_evidence: 'INSUFFICIENT_EVIDENCE',
+    uncertain: 'INSUFFICIENT_EVIDENCE',
+    qualified: 'MANUALLY_CONFIRMED',
+    excluded: 'INSUFFICIENT_EVIDENCE'
+  };
+  const status = (legacyMap[rawStatus] ?? rawStatus) as ClaimVerificationStatus;
   return {
     id: String(row.id),
     projectId: String(row.project_id),
@@ -593,9 +624,11 @@ export function mapClaimVerificationRow(row: Record<string, unknown>): ClaimVeri
     claimText: String(row.claim_text),
     supportingSourceId: row.supporting_source_id ? String(row.supporting_source_id) : null,
     supportingSourceUrl: row.supporting_source_url ? String(row.supporting_source_url) : null,
-    status: (row.status as ClaimVerificationStatus) ?? 'missing_evidence',
+    status,
     evidenceExcerpt: row.evidence_excerpt ? String(row.evidence_excerpt) : null,
-    verificationMethod: String(row.verification_method ?? 'deterministic_source_overlap'),
+    verificationMethod: String(
+      row.verification_method ?? 'deterministic_source_overlap_not_independent_verification'
+    ),
     resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at)
@@ -615,6 +648,13 @@ export function mapGenerationHistoryRow(row: Record<string, unknown>): Generatio
     skillId: row.skill_id ? String(row.skill_id) : null,
     status: String(row.status),
     isFixture: Boolean(row.is_fixture),
+    outputOrigin: resolveOutputOrigin({
+      isFixture: Boolean(row.is_fixture),
+      providerId: row.provider_id ? String(row.provider_id) : null,
+      status: String(row.status ?? ''),
+      errorCode: row.error_code ? String(row.error_code) : null,
+      researchOnly: String(row.status ?? '') === 'sources_only' || String(row.status ?? '') === 'research_only'
+    }),
     inputSummary: parseJsonColumn<Record<string, unknown>>(row.input_summary_json, {}),
     outputSummary: parseJsonColumn<Record<string, unknown>>(row.output_summary_json, {}),
     errorCode: row.error_code ? String(row.error_code) : null,

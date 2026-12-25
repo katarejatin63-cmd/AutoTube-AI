@@ -429,12 +429,65 @@ export interface SkillExecutionRecord {
   executedAt: string;
 }
 
+export const OutputOriginStatusSchema = z.enum([
+  'REAL_AI_GENERATED',
+  'DETERMINISTIC_FIXTURE',
+  'MANUALLY_EDITED',
+  'RESEARCH_ONLY',
+  'AI_PROVIDER_NOT_CONFIGURED',
+  'AI_PROVIDER_UNAVAILABLE'
+]);
+export type OutputOriginStatus = z.infer<typeof OutputOriginStatusSchema>;
+
+export function resolveOutputOrigin(params: {
+  isFixture?: boolean;
+  providerId?: string | null;
+  status?: string | null;
+  errorCode?: string | null;
+  researchOnly?: boolean;
+}): OutputOriginStatus {
+  if (params.providerId === 'owner_manual_edit' || params.status === 'manual_edit') {
+    return 'MANUALLY_EDITED';
+  }
+  if (params.isFixture || params.providerId === 'deterministic_test_fixture') {
+    return 'DETERMINISTIC_FIXTURE';
+  }
+  if (
+    params.errorCode === 'AI_PROVIDER_NOT_CONFIGURED' ||
+    params.status === 'not_configured' ||
+    params.providerId === 'unconfigured_zero_cost'
+  ) {
+    return 'AI_PROVIDER_NOT_CONFIGURED';
+  }
+  if (
+    params.status === 'failed' ||
+    params.status === 'blocked' ||
+    params.status === 'rejected' ||
+    params.status === 'quota_exhausted' ||
+    (params.errorCode && params.errorCode.startsWith('AI_PROVIDER_'))
+  ) {
+    return 'AI_PROVIDER_UNAVAILABLE';
+  }
+  if (
+    params.researchOnly ||
+    params.status === 'sources_collected' ||
+    params.status === 'partial_sources' ||
+    params.status === 'research_only' ||
+    params.status === 'sources_only' ||
+    !params.providerId
+  ) {
+    return 'RESEARCH_ONLY';
+  }
+  return 'REAL_AI_GENERATED';
+}
+
 export interface AiProviderStatus {
   id: string;
   name: string;
   configured: boolean;
   costPolicy: 'INR_0_FREE_ONLY';
   mode: 'live_free_api' | 'not_configured' | 'deterministic_test_fixture';
+  availabilityState?: 'BLOCKED' | 'DISABLED_PENDING_COMPLIANCE' | 'MOCK_TEST_ONLY' | 'READY';
   modelId?: string | null;
   freeTierEligible?: boolean;
   blocked?: boolean;
@@ -576,6 +629,7 @@ export interface ResearchSessionRecord {
   providerId: string | null;
   modelId: string | null;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   sources: ResearchSourceRecord[];
   createdAt: string;
   updatedAt: string;
@@ -642,6 +696,7 @@ export interface ContentCandidateRecord {
   providerId: string | null;
   modelId: string | null;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -733,12 +788,12 @@ export const GenerateStoryboardSchema = z.object({
 });
 
 export const ClaimVerificationStatusSchema = z.enum([
-  'supported',
-  'conflicting',
-  'missing_evidence',
-  'uncertain',
-  'qualified',
-  'excluded'
+  'SOURCE_OVERLAP_FOUND',
+  'NUMERIC_CONFLICT_DETECTED',
+  'INSUFFICIENT_EVIDENCE',
+  'SOURCE_CONFLICT',
+  'MANUALLY_CONFIRMED',
+  'INDEPENDENTLY_VERIFIED'
 ]);
 export type ClaimVerificationStatus = z.infer<typeof ClaimVerificationStatusSchema>;
 
@@ -748,7 +803,7 @@ export const VerifyClaimsSchema = z.object({
 });
 
 export const UpdateClaimVerificationSchema = z.object({
-  status: z.enum(['qualified', 'excluded', 'uncertain', 'missing_evidence']),
+  status: z.enum(['MANUALLY_CONFIRMED', 'INSUFFICIENT_EVIDENCE', 'SOURCE_CONFLICT']),
   resolutionNote: z.string().trim().min(3).max(500)
 });
 
@@ -781,6 +836,7 @@ export interface ScriptVersionRecord {
   modelId: string | null;
   skillId: string | null;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   notes: string | null;
   createdAt: string;
   approvedAt: string | null;
@@ -798,6 +854,7 @@ export interface StoryboardRecord {
   providerId: string | null;
   modelId: string | null;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -830,6 +887,7 @@ export interface GenerationHistoryRecord {
   skillId: string | null;
   status: string;
   isFixture: boolean;
+  outputOrigin: OutputOriginStatus;
   inputSummary: Record<string, unknown>;
   outputSummary: Record<string, unknown>;
   errorCode: string | null;

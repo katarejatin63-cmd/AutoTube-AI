@@ -191,6 +191,7 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     };
 
     const config = makePhase4Config({
+      AI_EXTERNAL_PROVIDERS_VERIFIED: 'true',
       OPENROUTER_API_KEY: fakeSecretKey,
       OPENROUTER_MODEL: 'meta-llama/llama-test:free',
       AI_DAILY_REQUEST_LIMIT: '3',
@@ -257,6 +258,7 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     await repoB.initialize();
     cleanups.push(() => repoB.close());
     const configB = makePhase4Config({
+      AI_EXTERNAL_PROVIDERS_VERIFIED: 'true',
       OPENROUTER_API_KEY: fakeSecretKey,
       OPENROUTER_MODEL: 'meta-llama/llama-test:free',
       AI_DAILY_REQUEST_LIMIT: '10',
@@ -284,6 +286,7 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     await repoC.initialize();
     cleanups.push(() => repoC.close());
     const configC = makePhase4Config({
+      AI_EXTERNAL_PROVIDERS_VERIFIED: 'true',
       OPENROUTER_API_KEY: fakeSecretKey,
       OPENROUTER_MODEL: 'meta-llama/llama-test:free',
       AI_DAILY_REQUEST_LIMIT: '10'
@@ -403,24 +406,24 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     expect(rssSrc.title).toBe('ISRO Aditya-L1 Update');
     expect(String(rssSrc.contentExcerpt)).toContain('1.5 million km');
 
-    // Deterministic claim verification checks
+    // Deterministic claim verification checks (NOT independent factual verification)
     const supported = verifyClaimAgainstSources(
       'In 2025 NASA reported that JWST detected carbon dioxide at 4.3 microns on exoplanet WASP-39b.',
       resSession.body.session.sources
     );
-    expect(supported.status).toBe('supported');
+    expect(supported.status).toBe('SOURCE_OVERLAP_FOUND');
 
     const conflicting = verifyClaimAgainstSources(
       'In 2025 NASA reported that JWST detected carbon dioxide at 9.8 microns on exoplanet WASP-39b.',
       resSession.body.session.sources
     );
-    expect(conflicting.status).toBe('conflicting');
+    expect(conflicting.status).toBe('NUMERIC_CONFLICT_DETECTED');
 
     const missing = verifyClaimAgainstSources(
       'Penguins colonized Mars beneath frozen basalt caves in 1998.',
       resSession.body.session.sources
     );
-    expect(missing.status).toBe('missing_evidence');
+    expect(missing.status).toBe('INSUFFICIENT_EVIDENCE');
   });
 
   it('runs end-to-end fixture workflow: skill-enhanced prompt, confirmed-only memory, duplicate guard, immutable scripts, storyboard, malformed JSON, and DB restart persistence', async () => {
@@ -667,7 +670,7 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     expect(scriptRes.status).toBe(201);
     const v1Id = scriptRes.body.scriptVersion.id as string;
     expect(scriptRes.body.scriptVersion.versionNumber).toBe(1);
-    expect(scriptRes.body.claims[0].status).toBe('supported');
+    expect(scriptRes.body.claims[0].status).toBe('SOURCE_OVERLAP_FOUND');
 
     // Approve v1
     const approveV1 = await request(app)
@@ -690,9 +693,9 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     const claimPatch = await request(app)
       .patch(`/api/v1/content/projects/${projectId}/claims/${claimId}`)
       .set('Authorization', `Bearer ${token}`)
-      .send({ status: 'qualified', resolutionNote: 'Add "approximately" prefix during narration' });
+      .send({ status: 'MANUALLY_CONFIRMED', resolutionNote: 'Add "approximately" prefix during narration' });
     expect(claimPatch.status).toBe(200);
-    expect(claimPatch.body.claim.status).toBe('qualified');
+    expect(claimPatch.body.claim.status).toBe('MANUALLY_CONFIRMED');
 
     // Generate validated storyboard
     const sbRes = await request(app)
@@ -733,7 +736,7 @@ describe('Phase 4: AI Provider Gateway, Research Engine & Scriptwriting System (
     const persistedV1 = projDetails.body.scriptVersions.find((v: { versionNumber: number }) => v.versionNumber === 1);
     expect(persistedV1.status).toBe('approved');
     expect(projDetails.body.storyboards).toHaveLength(1);
-    expect(projDetails.body.claims[0].status).toBe('qualified');
+    expect(projDetails.body.claims[0].status).toBe('MANUALLY_CONFIRMED');
     expect(projDetails.body.history.length).toBeGreaterThanOrEqual(3);
-  });
+  }, 15000);
 });

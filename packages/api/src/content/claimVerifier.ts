@@ -69,11 +69,11 @@ export function verifyClaimAgainstSources(
   );
   if (usable.length === 0) {
     return {
-      status: 'missing_evidence',
+      status: 'INSUFFICIENT_EVIDENCE',
       supportingSourceId: null,
       supportingSourceUrl: null,
       evidenceExcerpt: null,
-      resolutionNote: 'No accessible research source text available to verify this claim.'
+      resolutionNote: 'No accessible research source text available (not independently verified).'
     };
   }
 
@@ -119,11 +119,11 @@ export function verifyClaimAgainstSources(
   const best = scored[0];
   if (!best) {
     return {
-      status: 'missing_evidence',
+      status: 'INSUFFICIENT_EVIDENCE',
       supportingSourceId: null,
       supportingSourceUrl: null,
       evidenceExcerpt: null,
-      resolutionNote: 'No overlapping statement found in collected source excerpts.'
+      resolutionNote: 'No overlapping statement found in collected source excerpts (not independently verified).'
     };
   }
 
@@ -132,44 +132,37 @@ export function verifyClaimAgainstSources(
   );
   if (conflictingMatch && (best.numberMismatch || best.negationMismatch || conflictingMatch.source.id !== best.source.id)) {
     return {
-      status: 'conflicting',
+      status: conflictingMatch.numberMismatch ? 'NUMERIC_CONFLICT_DETECTED' : 'SOURCE_CONFLICT',
       supportingSourceId: conflictingMatch.source.id,
       supportingSourceUrl: conflictingMatch.source.url,
       evidenceExcerpt: conflictingMatch.sentence.slice(0, 360),
       resolutionNote: conflictingMatch.numberMismatch
         ? 'Numeric value mismatch detected against retrieved source text; verify manually before publishing.'
-        : 'Potential polarity/negation disagreement detected across source text; qualify or revise.'
+        : 'Potential polarity/negation disagreement detected across source text; resolve manually before publishing.'
     };
   }
 
   if (best.score >= 0.5 && best.numberMatch) {
     return {
-      status: 'supported',
+      status: 'SOURCE_OVERLAP_FOUND',
       supportingSourceId: best.source.id,
       supportingSourceUrl: best.source.url,
       evidenceExcerpt: best.sentence.slice(0, 360),
       resolutionNote: best.source.outdatedFlag
-        ? 'Supported by source text, though source publication date is >24 months old.'
-        : 'Supported by deterministic lexical and numeric overlap with retrieved source excerpt.'
-    };
-  }
-
-  if (best.score >= 0.28) {
-    return {
-      status: 'uncertain',
-      supportingSourceId: best.source.id,
-      supportingSourceUrl: best.source.url,
-      evidenceExcerpt: best.sentence.slice(0, 360),
-      resolutionNote: 'Partial source overlap only; qualify phrasing or attach a stronger primary source.'
+        ? 'Lexical/numeric overlap found (NOT independent verification); source publication date is >24 months old.'
+        : 'Lexical/numeric overlap found with retrieved source excerpt (NOT independent factual verification).'
     };
   }
 
   return {
-    status: 'missing_evidence',
-    supportingSourceId: null,
-    supportingSourceUrl: null,
-    evidenceExcerpt: null,
-    resolutionNote: 'Insufficient lexical overlap with retrieved research excerpts.'
+    status: 'INSUFFICIENT_EVIDENCE',
+    supportingSourceId: best.score >= 0.28 ? best.source.id : null,
+    supportingSourceUrl: best.score >= 0.28 ? best.source.url : null,
+    evidenceExcerpt: best.score >= 0.28 ? best.sentence.slice(0, 360) : null,
+    resolutionNote:
+      best.score >= 0.28
+        ? 'Partial lexical overlap only; insufficient evidence to treat as supported.'
+        : 'Insufficient lexical overlap with retrieved research excerpts.'
   };
 }
 
@@ -191,7 +184,7 @@ export async function runScriptClaimVerification(options: {
       supportingSourceUrl: verdict.supportingSourceUrl ?? claim.citedSourceUrl ?? null,
       status: verdict.status,
       evidenceExcerpt: verdict.evidenceExcerpt,
-      verificationMethod: 'deterministic_source_overlap',
+      verificationMethod: 'deterministic_source_overlap_not_independent_verification',
       resolutionNote: verdict.resolutionNote
     };
   });

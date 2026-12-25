@@ -481,9 +481,9 @@ CREATE TABLE IF NOT EXISTS claim_verifications (
   claim_text TEXT NOT NULL,
   supporting_source_id TEXT REFERENCES research_sources(id) ON DELETE SET NULL,
   supporting_source_url TEXT,
-  status TEXT NOT NULL DEFAULT 'missing_evidence',
+  status TEXT NOT NULL DEFAULT 'INSUFFICIENT_EVIDENCE',
   evidence_excerpt TEXT,
-  verification_method TEXT NOT NULL DEFAULT 'deterministic_source_overlap',
+  verification_method TEXT NOT NULL DEFAULT 'deterministic_source_overlap_not_independent_verification',
   resolution_note TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL

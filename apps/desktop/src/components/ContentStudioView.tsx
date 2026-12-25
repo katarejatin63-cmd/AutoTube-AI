@@ -41,15 +41,31 @@ function splitLines(raw: string): string[] {
 
 function claimBadgeClass(status: ClaimVerificationRecord['status']): string {
   switch (status) {
-    case 'supported':
+    case 'INDEPENDENTLY_VERIFIED':
+    case 'MANUALLY_CONFIRMED':
       return 'ok';
-    case 'conflicting':
+    case 'NUMERIC_CONFLICT_DETECTED':
+    case 'SOURCE_CONFLICT':
       return 'err';
-    case 'qualified':
-    case 'excluded':
+    case 'SOURCE_OVERLAP_FOUND':
       return 'accent';
-    case 'uncertain':
-    case 'missing_evidence':
+    case 'INSUFFICIENT_EVIDENCE':
+    default:
+      return 'warn';
+  }
+}
+
+function originBadgeClass(origin: string): string {
+  switch (origin) {
+    case 'REAL_AI_GENERATED':
+      return 'ok';
+    case 'MANUALLY_EDITED':
+    case 'RESEARCH_ONLY':
+      return 'accent';
+    case 'AI_PROVIDER_UNAVAILABLE':
+      return 'err';
+    case 'DETERMINISTIC_FIXTURE':
+    case 'AI_PROVIDER_NOT_CONFIGURED':
     default:
       return 'warn';
   }
@@ -457,10 +473,15 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
 
   async function handleResolveClaim(
     claimId: string,
-    status: 'qualified' | 'excluded'
+    status: 'MANUALLY_CONFIRMED' | 'INSUFFICIENT_EVIDENCE' | 'SOURCE_CONFLICT'
   ) {
     if (!selectedProjectId) return;
-    const note = status === 'qualified' ? 'Qualified by owner in Content Studio' : 'Excluded by owner before production';
+    const note =
+      status === 'MANUALLY_CONFIRMED'
+        ? 'Manually confirmed by owner against primary source'
+        : status === 'SOURCE_CONFLICT'
+        ? 'Flagged as source conflict by owner'
+        : 'Marked insufficient evidence by owner';
     try {
       await apiClient.updateClaimVerification(selectedProjectId, claimId, {
         status,
@@ -565,7 +586,7 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                       p.blocked ? 'err' : p.configured ? 'ok' : 'warn'
                     }`}
                   >
-                    {p.blocked ? 'BLOCKED' : p.configured ? p.mode : 'NOT_CONFIGURED'}
+                    {p.availabilityState ?? (p.blocked ? 'BLOCKED' : p.configured ? p.mode : 'AI_PROVIDER_NOT_CONFIGURED')}
                   </span>
                 </div>
                 <div className="mono muted" style={{ fontSize: 11, marginTop: 4 }}>
@@ -596,7 +617,7 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
 
           {!activeProvider?.configured && (
             <div className="alert warn" style={{ marginTop: 12 }}>
-              <AlertTriangle size={14} /> No live free AI provider is currently authorized. Source collection, URL/RSS research storage, manual script editing, and deterministic claim checks still work; AI generation endpoints honestly return <span className="mono">AI_PROVIDER_NOT_CONFIGURED</span>.
+              <AlertTriangle size={14} /> Live AI inference is <strong>BLOCKED</strong>: external provider adapters remain disabled pending independent eligibility and compliance verification. Source collection (<span className="mono">RESEARCH_ONLY</span>), manual script editing (<span className="mono">MANUALLY_EDITED</span>), and deterministic overlap checks remain active; AI endpoints honestly return <span className="mono">AI_PROVIDER_NOT_CONFIGURED</span>.
             </div>
           )}
         </div>
@@ -685,8 +706,13 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
             </div>
             {currentResearch && (
               <div className="card" style={{ background: 'var(--bg-elevated)' }}>
-                <div style={{ marginBottom: 6 }}>
-                  <strong>Summary:</strong> {currentResearch.summary}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
+                  <div>
+                    <strong>Summary:</strong> {currentResearch.summary}
+                  </div>
+                  <span className={`badge ${originBadgeClass(currentResearch.outputOrigin)}`}>
+                    {currentResearch.outputOrigin}
+                  </span>
                 </div>
                 {currentResearch.facts.length > 0 && (
                   <div style={{ fontSize: 12, marginBottom: 6 }}>
@@ -801,8 +827,8 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                         {c.estimatedComplexity} • {c.recommendedDurationSec}s
                       </td>
                       <td className="mono muted" style={{ fontSize: 11 }}>
-                        {c.providerId ?? 'none'} / {c.modelId ?? '—'}
-                        {c.isFixture && <div className="badge warn">FIXTURE</div>}
+                        <span className={`badge ${originBadgeClass(c.outputOrigin)}`}>{c.outputOrigin}</span>
+                        <div style={{ marginTop: 4 }}>{c.providerId ?? 'none'} / {c.modelId ?? '—'}</div>
                       </td>
                       <td>
                         {c.status === 'candidate' && (
@@ -919,10 +945,14 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
 
         {selectedVersion && (
           <div style={{ display: 'grid', gap: 10 }}>
-            <div className="mono muted" style={{ fontSize: 11 }}>
-              Version v{selectedVersion.versionNumber} • Status: {selectedVersion.status} • Provider:{' '}
-              {selectedVersion.providerId ?? 'none'} ({selectedVersion.modelId ?? '—'})
-              {selectedVersion.isFixture ? ' • [FIXTURE OUTPUT]' : ''}
+            <div className="mono muted" style={{ fontSize: 11, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className={`badge ${originBadgeClass(selectedVersion.outputOrigin)}`}>
+                {selectedVersion.outputOrigin}
+              </span>
+              <span>
+                Version v{selectedVersion.versionNumber} • Status: {selectedVersion.status} • Provider:{' '}
+                {selectedVersion.providerId ?? 'none'} ({selectedVersion.modelId ?? '—'})
+              </span>
             </div>
             <div className="field">
               <label>Title</label>
@@ -1029,10 +1059,15 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
         </div>
         {storyboards[0] && (
           <div>
-            <div className="mono muted" style={{ fontSize: 12, marginBottom: 8 }}>
-              Latest Storyboard: {storyboards[0].scenes.length} scene(s) • Total:{' '}
-              {storyboards[0].totalEstimatedDurationSec}s vs Requested {storyboards[0].requestedDurationSec}s
-              (variance {storyboards[0].durationVariancePct}%) • {storyboards[0].providerId} / {storyboards[0].modelId}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+              <div className="mono muted" style={{ fontSize: 12 }}>
+                Latest Storyboard: {storyboards[0].scenes.length} scene(s) • Total:{' '}
+                {storyboards[0].totalEstimatedDurationSec}s vs Requested {storyboards[0].requestedDurationSec}s
+                (variance {storyboards[0].durationVariancePct}%) • {storyboards[0].providerId} / {storyboards[0].modelId}
+              </div>
+              <span className={`badge ${originBadgeClass(storyboards[0].outputOrigin)}`}>
+                {storyboards[0].outputOrigin}
+              </span>
             </div>
             <div className="table-wrap">
               <table>
@@ -1087,15 +1122,18 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
         </div>
         {claims.length === 0 ? (
           <p className="muted">
-            Claims extracted from scripts are cross-checked deterministically against retrieved research source text (never trusting LLM self-checks).
+            Deterministic lexical/numeric overlap checks compare claims against retrieved source text — <strong>NOT independent factual verification</strong>.
           </p>
         ) : (
           <div className="table-wrap">
+            <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
+              Note: <span className="mono">SOURCE_OVERLAP_FOUND</span> indicates textual overlap only and is NOT independent factual verification.
+            </div>
             <table>
               <thead>
                 <tr>
                   <th>Claim</th>
-                  <th>Status</th>
+                  <th>Evidence Status</th>
                   <th>Source Evidence</th>
                   <th>Actions</th>
                 </tr>
@@ -1116,16 +1154,23 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                         <button
                           type="button"
                           className="btn"
-                          onClick={() => void handleResolveClaim(cl.id, 'qualified')}
+                          onClick={() => void handleResolveClaim(cl.id, 'MANUALLY_CONFIRMED')}
                         >
-                          Qualify
+                          Confirm Manually
                         </button>
                         <button
                           type="button"
                           className="btn danger"
-                          onClick={() => void handleResolveClaim(cl.id, 'excluded')}
+                          onClick={() => void handleResolveClaim(cl.id, 'SOURCE_CONFLICT')}
                         >
-                          Exclude
+                          Flag Conflict
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleResolveClaim(cl.id, 'INSUFFICIENT_EVIDENCE')}
+                        >
+                          Insufficient
                         </button>
                       </div>
                     </td>
@@ -1154,8 +1199,9 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                 <tr>
                   <th>Time</th>
                   <th>Operation</th>
+                  <th>Origin Status</th>
                   <th>Provider / Model</th>
-                  <th>Status</th>
+                  <th>Job Status</th>
                   <th>Error / Note</th>
                 </tr>
               </thead>
@@ -1164,9 +1210,11 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                   <tr key={h.id}>
                     <td className="mono">{new Date(h.createdAt).toLocaleString()}</td>
                     <td className="mono">{h.operation}</td>
+                    <td>
+                      <span className={`badge ${originBadgeClass(h.outputOrigin)}`}>{h.outputOrigin}</span>
+                    </td>
                     <td className="mono">
                       {h.providerId ?? 'none'} / {h.modelId ?? '—'}
-                      {h.isFixture && <span className="badge warn" style={{ marginLeft: 4 }}>FIXTURE</span>}
                     </td>
                     <td>
                       <span className={`badge ${h.status === 'completed' || h.status === 'synthesized' ? 'ok' : h.status === 'failed' ? 'err' : 'warn'}`}>

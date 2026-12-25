@@ -7,6 +7,7 @@ import {
   GenerateStoryboardSchema,
   GenerateTopicsSchema,
   RegenerateScriptSectionSchema,
+  resolveOutputOrigin,
   SaveScriptVersionSchema,
   UpdateClaimVerificationSchema,
   UpdateContentCandidateSchema,
@@ -25,7 +26,11 @@ import {
   regenerateProjectScriptSection
 } from '../content/scriptEngine.js';
 import type { StorageRepository } from '../db/types.js';
-import { type ResearchFetchLike, runResearchSession } from '../research/researchEngine.js';
+import {
+  type DnsLookupFn,
+  type ResearchFetchLike,
+  runResearchSession
+} from '../research/researchEngine.js';
 import type { StructuredLogger } from '../security/logger.js';
 import {
   requireOwnerAuth,
@@ -73,8 +78,9 @@ export function createContentRouter(options: {
   logger: StructuredLogger;
   gateway: AiProviderGateway;
   researchFetchImpl?: ResearchFetchLike;
+  researchDnsLookupImpl?: DnsLookupFn;
 }): Router {
-  const { repo, logger, gateway, researchFetchImpl } = options;
+  const { repo, logger, gateway, researchFetchImpl, researchDnsLookupImpl } = options;
   const router = Router();
   router.use(requireOwnerAuth(repo, logger));
 
@@ -105,10 +111,11 @@ export function createContentRouter(options: {
         confirmationStatus: 'confirmed'
       });
 
-      const { session, synthesisError } = await runResearchSession({
+      const { session, outputOrigin, synthesisError } = await runResearchSession({
         repo,
         gateway,
         fetchImpl: researchFetchImpl,
+        dnsLookupImpl: researchDnsLookupImpl,
         input: {
           userId: req.authUser!.id,
           channel,
@@ -123,7 +130,7 @@ export function createContentRouter(options: {
         }
       });
 
-      res.status(201).json({ session, synthesisError: synthesisError ?? null });
+      res.status(201).json({ session, outputOrigin, synthesisError: synthesisError ?? null });
     })
   );
 
@@ -185,6 +192,11 @@ export function createContentRouter(options: {
       if (!result.ok) {
         res.status(result.statusCode).json({
           error: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          outputOrigin: resolveOutputOrigin({
+            isFixture: result.isFixture,
+            providerId: result.providerId,
+            errorCode: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE'
+          }),
           message: result.message ?? 'Topic generation failed',
           providerId: result.providerId,
           modelId: result.modelId
@@ -196,7 +208,12 @@ export function createContentRouter(options: {
         candidates: result.candidates,
         providerId: result.providerId,
         modelId: result.modelId,
-        isFixture: result.isFixture
+        isFixture: result.isFixture,
+        outputOrigin: resolveOutputOrigin({
+          isFixture: result.isFixture,
+          providerId: result.providerId,
+          status: 'completed'
+        })
       });
     })
   );
@@ -421,6 +438,11 @@ export function createContentRouter(options: {
       if (!result.ok || !result.scriptVersion) {
         res.status(result.statusCode).json({
           error: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          outputOrigin: resolveOutputOrigin({
+            isFixture: result.isFixture,
+            providerId: result.providerId,
+            errorCode: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE'
+          }),
           message: result.message ?? 'Script generation failed',
           providerId: result.providerId,
           modelId: result.modelId
@@ -442,7 +464,8 @@ export function createContentRouter(options: {
         claims,
         providerId: result.providerId,
         modelId: result.modelId,
-        isFixture: result.isFixture
+        isFixture: result.isFixture,
+        outputOrigin: result.scriptVersion.outputOrigin
       });
     })
   );
@@ -493,6 +516,11 @@ export function createContentRouter(options: {
       if (!result.ok || !result.scriptVersion) {
         res.status(result.statusCode).json({
           error: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          outputOrigin: resolveOutputOrigin({
+            isFixture: result.isFixture,
+            providerId: result.providerId,
+            errorCode: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE'
+          }),
           message: result.message ?? 'Section regeneration failed',
           providerId: result.providerId,
           modelId: result.modelId
@@ -504,7 +532,8 @@ export function createContentRouter(options: {
         scriptVersion: result.scriptVersion,
         providerId: result.providerId,
         modelId: result.modelId,
-        isFixture: result.isFixture
+        isFixture: result.isFixture,
+        outputOrigin: result.scriptVersion.outputOrigin
       });
     })
   );
@@ -551,11 +580,15 @@ export function createContentRouter(options: {
         operation: 'script_manual_edit',
         providerId: 'owner_manual_edit',
         modelId: 'human',
-        status: 'completed',
-        outputSummary: { scriptVersionId: scriptVersion.id, versionNumber: scriptVersion.versionNumber }
+        status: 'manual_edit',
+        outputSummary: {
+          scriptVersionId: scriptVersion.id,
+          versionNumber: scriptVersion.versionNumber,
+          outputOrigin: 'MANUALLY_EDITED'
+        }
       });
 
-      res.status(201).json({ scriptVersion });
+      res.status(201).json({ scriptVersion, outputOrigin: 'MANUALLY_EDITED' });
     })
   );
 
@@ -637,6 +670,11 @@ export function createContentRouter(options: {
       if (!result.ok || !result.storyboard) {
         res.status(result.statusCode).json({
           error: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE',
+          outputOrigin: resolveOutputOrigin({
+            isFixture: result.isFixture,
+            providerId: result.providerId,
+            errorCode: result.errorCode ?? 'AI_PROVIDER_UNAVAILABLE'
+          }),
           message: result.message ?? 'Storyboard generation failed',
           providerId: result.providerId,
           modelId: result.modelId
@@ -648,7 +686,8 @@ export function createContentRouter(options: {
         storyboard: result.storyboard,
         providerId: result.providerId,
         modelId: result.modelId,
-        isFixture: result.isFixture
+        isFixture: result.isFixture,
+        outputOrigin: result.storyboard.outputOrigin
       });
     })
   );

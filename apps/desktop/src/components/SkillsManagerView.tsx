@@ -225,11 +225,12 @@ export function SkillsManagerView({ channels }: SkillsManagerViewProps) {
           style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
         >
           <div>
-            <strong>AI Inference Adapter:</strong> {providerStatus.name} ({providerStatus.mode}) • Budget Policy:{' '}
+            <strong>AI Inference Adapter:</strong> {providerStatus.name} (
+            {providerStatus.availabilityState ?? providerStatus.mode}) • Budget Policy:{' '}
             <span className="mono">{providerStatus.costPolicy}</span>
             {!providerStatus.configured && (
               <div style={{ fontSize: 12, marginTop: 4 }}>
-                No zero-cost API key is configured on the Cloud API server. Skill registration and static inspection work offline/publicly, while AI skill execution honestly reports NOT_CONFIGURED.
+                Live AI inference is <strong>BLOCKED</strong> pending an independently verified, compliant zero-cost provider. Skill registration and static inspection remain available, while execution honestly returns <span className="mono">AI_PROVIDER_NOT_CONFIGURED</span>.
               </div>
             )}
           </div>
