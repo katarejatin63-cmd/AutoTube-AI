@@ -53,6 +53,13 @@ function normalizeObjectKey(rawKey: string): string {
   return cleaned;
 }
 
+function encodeB2Path(cleanKey: string): string {
+  return cleanKey
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 function computeExpiryIso(category: StorageAssetCategory, ttlHours?: number): string {
   const hours = ttlHours ?? DEFAULT_CATEGORY_TTL_HOURS[category];
   return new Date(Date.now() + hours * 3600_000).toISOString();
@@ -197,7 +204,8 @@ export class SupabaseArtifactStorage implements ArtifactStorageAdapter {
         'Content-Type': input.mimeType,
         'x-upsert': 'true'
       },
-      body: new Uint8Array(input.data)
+      body: new Uint8Array(input.data),
+      signal: AbortSignal.timeout(30_000)
     });
     if (!res.ok) {
       throw new Error(`Supabase storage upload failed (${res.status})`);
@@ -221,7 +229,8 @@ export class SupabaseArtifactStorage implements ArtifactStorageAdapter {
     const cleanKey = normalizeObjectKey(objectKey);
     const { url, serviceKey } = this.assertConfigured();
     const res = await fetch(`${url}/storage/v1/object/authenticated/${this.bucket}/${cleanKey}`, {
-      headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey }
+      headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey },
+      signal: AbortSignal.timeout(30_000)
     });
     if (!res.ok) throw new Error(`Supabase storage download failed (${res.status})`);
     return Buffer.from(await res.arrayBuffer());
@@ -232,7 +241,8 @@ export class SupabaseArtifactStorage implements ArtifactStorageAdapter {
     const { url, serviceKey } = this.assertConfigured();
     const res = await fetch(`${url}/storage/v1/object/${this.bucket}/${cleanKey}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey }
+      headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey },
+      signal: AbortSignal.timeout(30_000)
     });
     if (!res.ok && res.status !== 404) {
       throw new Error(`Supabase storage delete failed (${res.status})`);
@@ -300,7 +310,8 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
     }
     const creds = Buffer.from(`${this.keyId}:${this.appKey}`, 'utf8').toString('base64');
     const res = await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
-      headers: { Authorization: `Basic ${creds}` }
+      headers: { Authorization: `Basic ${creds}` },
+      signal: AbortSignal.timeout(30_000)
     });
     if (!res.ok) throw new Error(`Backblaze B2 auth failed (${res.status})`);
     const body = (await res.json()) as {
@@ -322,11 +333,13 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
     await assertWithinTotalQuota(this.repo, this.providerName, input.data.byteLength, this.maxTotalBytes);
 
     const cleanKey = normalizeObjectKey(input.objectKey);
+    const encodedKey = encodeB2Path(cleanKey);
     const auth = await this.authorize();
     const uploadUrlRes = await fetch(`${auth.apiUrl}/b2api/v2/b2_get_upload_url`, {
       method: 'POST',
       headers: { Authorization: auth.authorizationToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bucketId: auth.bucketId })
+      body: JSON.stringify({ bucketId: auth.bucketId }),
+      signal: AbortSignal.timeout(30_000)
     });
     if (!uploadUrlRes.ok) throw new Error(`B2 get_upload_url failed (${uploadUrlRes.status})`);
     const uploadTarget = (await uploadUrlRes.json()) as { uploadUrl: string; authorizationToken: string };
@@ -337,12 +350,13 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
       method: 'POST',
       headers: {
         Authorization: uploadTarget.authorizationToken,
-        'X-Bz-File-Name': encodeURIComponent(cleanKey),
+        'X-Bz-File-Name': encodedKey,
         'Content-Type': input.mimeType,
         'Content-Length': String(input.data.byteLength),
         'X-Bz-Content-Sha1': sha1
       },
-      body: new Uint8Array(input.data)
+      body: new Uint8Array(input.data),
+      signal: AbortSignal.timeout(60_000)
     });
     if (!putRes.ok) throw new Error(`B2 upload failed (${putRes.status})`);
 
@@ -362,8 +376,9 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
   async readObject(objectKey: string): Promise<Buffer> {
     const cleanKey = normalizeObjectKey(objectKey);
     const auth = await this.authorize();
-    const res = await fetch(`${auth.downloadUrl}/file/${auth.bucketName}/${cleanKey}`, {
-      headers: { Authorization: auth.authorizationToken }
+    const res = await fetch(`${auth.downloadUrl}/file/${auth.bucketName}/${encodeB2Path(cleanKey)}`, {
+      headers: { Authorization: auth.authorizationToken },
+      signal: AbortSignal.timeout(60_000)
     });
     if (!res.ok) throw new Error(`B2 download failed (${res.status})`);
     return Buffer.from(await res.arrayBuffer());
@@ -375,7 +390,8 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
     const listRes = await fetch(`${auth.apiUrl}/b2api/v2/b2_list_file_names`, {
       method: 'POST',
       headers: { Authorization: auth.authorizationToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bucketId: auth.bucketId, prefix: cleanKey, maxFileCount: 10 })
+      body: JSON.stringify({ bucketId: auth.bucketId, prefix: cleanKey, maxFileCount: 10 }),
+      signal: AbortSignal.timeout(30_000)
     });
     if (listRes.ok) {
       const listBody = (await listRes.json()) as {
@@ -386,7 +402,8 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
           await fetch(`${auth.apiUrl}/b2api/v2/b2_delete_file_version`, {
             method: 'POST',
             headers: { Authorization: auth.authorizationToken, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fileName: file.fileName, fileId: file.fileId })
+            body: JSON.stringify({ fileName: file.fileName, fileId: file.fileId }),
+            signal: AbortSignal.timeout(30_000)
           });
         }
       }

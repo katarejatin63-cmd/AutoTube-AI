@@ -1672,6 +1672,44 @@ export class SqliteDevRepository implements StorageRepository {
     return Number(row?.count ?? 0);
   }
 
+  async getLatestWorkerDispatchAt(): Promise<string | null> {
+    const row = this.getDb()
+      .prepare(`SELECT dispatched_at FROM worker_dispatch_runs WHERE status = 'dispatched' ORDER BY dispatched_at DESC LIMIT 1`)
+      .get() as { dispatched_at?: string } | undefined;
+    return row?.dispatched_at ?? null;
+  }
+
+  async hasActiveWorkerLease(nowIso = new Date().toISOString()): Promise<boolean> {
+    const taskRow = this.getDb()
+      .prepare(
+        `SELECT 1 AS hit FROM tasks WHERE state IN ('RUNNING', 'RENDERING', 'QUALITY_CHECK')
+         AND (lease_expires_at IS NULL OR lease_expires_at > ?) LIMIT 1`
+      )
+      .get(nowIso) as { hit: number } | undefined;
+    if (taskRow) return true;
+    const renderRow = this.getDb()
+      .prepare(
+        `SELECT 1 AS hit FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING')
+         AND (lease_expires_at IS NULL OR lease_expires_at > ?) LIMIT 1`
+      )
+      .get(nowIso) as { hit: number } | undefined;
+    return Boolean(renderRow);
+  }
+
+  async estimateMonthlyWorkerMinutesSince(sinceIso: string): Promise<number> {
+    const renderRow = this.getDb()
+      .prepare(`SELECT COALESCE(SUM(render_duration_ms), 0) AS render_ms FROM video_render_jobs WHERE created_at >= ?`)
+      .get(sinceIso) as { render_ms: number };
+    const dispatchRow = this.getDb()
+      .prepare(
+        `SELECT COUNT(*) AS count FROM worker_dispatch_runs WHERE status = 'dispatched' AND dispatched_at >= ?`
+      )
+      .get(sinceIso) as { count: number };
+    const renderMs = Number(renderRow?.render_ms ?? 0);
+    const dispatchCount = Number(dispatchRow?.count ?? 0);
+    return Number((renderMs / 60_000 + dispatchCount * 2.5).toFixed(1));
+  }
+
   async recordStorageObject(input: {
     taskId?: string | null;
     projectId?: string | null;
@@ -3449,6 +3487,13 @@ export class SqliteDevRepository implements StorageRepository {
     return rows.map(mapMediaGenerationHistoryRow);
   }
 
+  async countQueuedRenderJobs(): Promise<number> {
+    const row = this.getDb()
+      .prepare(`SELECT COUNT(*) AS count FROM video_render_jobs WHERE state = 'QUEUED'`)
+      .get() as { count: number };
+    return Number(row?.count ?? 0);
+  }
+
   async countActiveRenderJobs(userId: string): Promise<number> {
     const row = this.getDb()
       .prepare(
@@ -3578,14 +3623,13 @@ export class SqliteDevRepository implements StorageRepository {
     return this.getRenderJobById(userId, jobId);
   }
 
-  async reclaimExpiredRenderJobLeases(): Promise<number> {
-    const now = new Date().toISOString();
+  async reclaimExpiredRenderJobLeases(nowIso = new Date().toISOString()): Promise<RenderJobRecord[]> {
     const expired = this.getDb()
       .prepare(
         `SELECT * FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING') AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
       )
-      .all(now) as Record<string, unknown>[];
-    let reclaimed = 0;
+      .all(nowIso) as Record<string, unknown>[];
+    const reclaimedJobs: RenderJobRecord[] = [];
     for (const raw of expired) {
       const job = mapRenderJobRow(raw);
       const nextRetry = job.retryCount + 1;
@@ -3595,7 +3639,7 @@ export class SqliteDevRepository implements StorageRepository {
         {
           from: job.state,
           to: nextState,
-          at: now,
+          at: nowIso,
           actor: 'lease_reclaimer',
           note: nextState === 'FAILED' ? 'Render lease expired; max retries reached' : 'Render lease expired; requeued'
         }
@@ -3612,12 +3656,26 @@ export class SqliteDevRepository implements StorageRepository {
           nextState === 'FAILED' ? 'Render worker lease expired after max retries' : 'Render worker lease expired; requeued',
           nextState === 'FAILED' ? 'Failed (timeout)' : 'Queued for retry',
           JSON.stringify(history),
-          now,
+          nowIso,
           job.id
         );
-      reclaimed++;
+      if (job.taskId) {
+        this.getDb()
+          .prepare(
+            `UPDATE tasks SET state = ?, leased_by_worker_id = NULL, lease_expires_at = NULL,
+             error_info = ?, updated_at = ? WHERE id = ? AND state IN ('RUNNING', 'RENDERING', 'QUEUED')`
+          )
+          .run(
+            nextState === 'FAILED' ? 'FAILED' : 'QUEUED',
+            nextState === 'FAILED' ? 'Render worker lease expired after max retries' : 'Render worker lease expired; requeued',
+            nowIso,
+            job.taskId
+          );
+      }
+      const updated = await this.getRenderJobByIdInternal(job.id);
+      if (updated) reclaimedJobs.push(updated);
     }
-    return reclaimed;
+    return reclaimedJobs;
   }
 
   async claimNextQueuedRenderJob(workerId: string, leaseSeconds: number): Promise<RenderJobRecord | null> {
@@ -3643,6 +3701,12 @@ export class SqliteDevRepository implements StorageRepository {
          started_at = COALESCE(started_at, ?), stage_label = 'Claimed by worker',
          state_history_json = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED'`
       ).run(workerId, leaseExpiresAt, now, JSON.stringify(history), now, job.id);
+      if (job.taskId) {
+        db.prepare(
+          `UPDATE tasks SET state = 'RUNNING', leased_by_worker_id = ?, lease_expires_at = ?, heartbeat_at = ?, updated_at = ?
+           WHERE id = ? AND state IN ('QUEUED', 'RETRY_PENDING')`
+        ).run(workerId, leaseExpiresAt, now, now, job.taskId);
+      }
       const updated = db.prepare(`SELECT * FROM video_render_jobs WHERE id = ?`).get(job.id) as Record<string, unknown>;
       db.exec('COMMIT');
       return mapRenderJobRow(updated);
@@ -3665,6 +3729,9 @@ export class SqliteDevRepository implements StorageRepository {
     }
     if (job.workerId !== workerId) {
       return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+    if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+      return { status: 'lease_expired' as const, expiredAt: job.leaseExpiresAt };
     }
     const now = new Date().toISOString();
     const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
@@ -3694,6 +3761,9 @@ export class SqliteDevRepository implements StorageRepository {
     }
     if (job.workerId !== workerId) {
       return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+    if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+      return { status: 'lease_expired' as const, expiredAt: job.leaseExpiresAt };
     }
 
     let outputStorageObjectId: string | null = job.outputStorageObjectId;

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { redactString } from '@autotube/shared';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createStorageRepository } from './db/factory.js';
@@ -54,6 +55,6 @@ async function start(): Promise<void> {
 }
 
 start().catch((err) => {
-  console.error('Failed to start AutoTube Cloud API:', err instanceof Error ? err.message : err);
+  console.error('Failed to start AutoTube Cloud API:', redactString(err instanceof Error ? err.message : String(err)));
   process.exit(1);
 });

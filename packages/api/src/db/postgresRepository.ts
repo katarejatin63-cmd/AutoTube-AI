@@ -1106,6 +1106,50 @@ export class PostgresRepository implements StorageRepository {
     return Number(res.rows[0]?.count ?? 0);
   }
 
+  async getLatestWorkerDispatchAt(): Promise<string | null> {
+    const res = await this.pool.query<{ dispatched_at: string | Date }>(
+      `SELECT dispatched_at FROM worker_dispatch_runs WHERE status = 'dispatched' ORDER BY dispatched_at DESC LIMIT 1`
+    );
+    const val = res.rows[0]?.dispatched_at;
+    return val ? new Date(val).toISOString() : null;
+  }
+
+  async hasActiveWorkerLease(nowIso = new Date().toISOString()): Promise<boolean> {
+    const [taskRes, renderRes] = await Promise.all([
+      this.pool.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM tasks WHERE state IN ('RUNNING', 'RENDERING', 'QUALITY_CHECK')
+           AND (lease_expires_at IS NULL OR lease_expires_at > $1)
+         ) AS exists`,
+        [nowIso]
+      ),
+      this.pool.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING')
+           AND (lease_expires_at IS NULL OR lease_expires_at > $1)
+         ) AS exists`,
+        [nowIso]
+      )
+    ]);
+    return Boolean(taskRes.rows[0]?.exists) || Boolean(renderRes.rows[0]?.exists);
+  }
+
+  async estimateMonthlyWorkerMinutesSince(sinceIso: string): Promise<number> {
+    const [renderRes, dispatchRes] = await Promise.all([
+      this.pool.query<{ render_ms: string }>(
+        `SELECT COALESCE(SUM(render_duration_ms), 0)::text AS render_ms FROM video_render_jobs WHERE created_at >= $1`,
+        [sinceIso]
+      ),
+      this.pool.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM worker_dispatch_runs WHERE status = 'dispatched' AND dispatched_at >= $1`,
+        [sinceIso]
+      )
+    ]);
+    const renderMs = Number(renderRes.rows[0]?.render_ms ?? 0);
+    const dispatchCount = Number(dispatchRes.rows[0]?.count ?? 0);
+    return Number((renderMs / 60_000 + dispatchCount * 2.5).toFixed(1));
+  }
+
   async recordStorageObject(input: {
     taskId?: string | null;
     projectId?: string | null;
@@ -2780,6 +2824,13 @@ export class PostgresRepository implements StorageRepository {
     return res.rows.map(mapMediaGenerationHistoryRow);
   }
 
+  async countQueuedRenderJobs(): Promise<number> {
+    const res = await this.pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM video_render_jobs WHERE state = 'QUEUED'`
+    );
+    return Number(res.rows[0]?.count ?? 0);
+  }
+
   async countActiveRenderJobs(userId: string): Promise<number> {
     const res = await this.pool.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM video_render_jobs WHERE user_id = $1 AND state IN ('QUEUED', 'PLANNED', 'PROCESSING', 'VALIDATING')`,
@@ -2898,12 +2949,12 @@ export class PostgresRepository implements StorageRepository {
     return res.rows[0] ? mapRenderJobRow(res.rows[0]) : null;
   }
 
-  async reclaimExpiredRenderJobLeases(): Promise<number> {
+  async reclaimExpiredRenderJobLeases(nowIso = new Date().toISOString()): Promise<RenderJobRecord[]> {
     const expired = await this.pool.query(
-      `SELECT * FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING') AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()`
+      `SELECT * FROM video_render_jobs WHERE state IN ('PROCESSING', 'VALIDATING') AND lease_expires_at IS NOT NULL AND lease_expires_at < $1`,
+      [nowIso]
     );
-    let reclaimed = 0;
-    const now = new Date().toISOString();
+    const reclaimedJobs: RenderJobRecord[] = [];
     for (const raw of expired.rows) {
       const job = mapRenderJobRow(raw);
       const nextRetry = job.retryCount + 1;
@@ -2913,15 +2964,15 @@ export class PostgresRepository implements StorageRepository {
         {
           from: job.state,
           to: nextState,
-          at: now,
+          at: nowIso,
           actor: 'lease_reclaimer',
           note: nextState === 'FAILED' ? 'Render lease expired; max retries reached' : 'Render lease expired; requeued'
         }
       ];
-      await this.pool.query(
+      const updated = await this.pool.query(
         `UPDATE video_render_jobs SET state = $1, retry_count = $2, worker_id = NULL, lease_expires_at = NULL,
          error_code = 'RENDER_TIMEOUT', error_message = $3, stage_label = $4, state_history_json = $5::jsonb, updated_at = NOW()
-         WHERE id = $6`,
+         WHERE id = $6 RETURNING *`,
         [
           nextState,
           nextRetry,
@@ -2931,9 +2982,22 @@ export class PostgresRepository implements StorageRepository {
           job.id
         ]
       );
-      reclaimed++;
+      if (job.taskId) {
+        await this.pool.query(
+          `UPDATE tasks SET state = $1, leased_by_worker_id = NULL, lease_expires_at = NULL,
+           error_info = $2, updated_at = NOW() WHERE id = $3 AND state IN ('RUNNING', 'RENDERING', 'QUEUED')`,
+          [
+            nextState === 'FAILED' ? 'FAILED' : 'QUEUED',
+            nextState === 'FAILED' ? 'Render worker lease expired after max retries' : 'Render worker lease expired; requeued',
+            job.taskId
+          ]
+        );
+      }
+      if (updated.rows[0]) {
+        reclaimedJobs.push(mapRenderJobRow(updated.rows[0]));
+      }
     }
-    return reclaimed;
+    return reclaimedJobs;
   }
 
   async claimNextQueuedRenderJob(workerId: string, leaseSeconds: number): Promise<RenderJobRecord | null> {
@@ -2960,6 +3024,13 @@ export class PostgresRepository implements StorageRepository {
          state_history_json = $3::jsonb, updated_at = NOW() WHERE id = $4 RETURNING *`,
         [workerId, leaseExpiresAt, JSON.stringify(history), job.id]
       );
+      if (job.taskId) {
+        await client.query(
+          `UPDATE tasks SET state = 'RUNNING', leased_by_worker_id = $1, lease_expires_at = $2, heartbeat_at = $3, updated_at = NOW()
+           WHERE id = $4 AND state IN ('QUEUED', 'RETRY_PENDING')`,
+          [workerId, leaseExpiresAt, now, job.taskId]
+        );
+      }
       await client.query('COMMIT');
       return mapRenderJobRow(updated.rows[0]!);
     } catch (err) {
@@ -2983,6 +3054,9 @@ export class PostgresRepository implements StorageRepository {
     }
     if (job.workerId !== workerId) {
       return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+    if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+      return { status: 'lease_expired' as const, expiredAt: job.leaseExpiresAt };
     }
     const now = new Date().toISOString();
     const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
@@ -3010,6 +3084,9 @@ export class PostgresRepository implements StorageRepository {
     }
     if (job.workerId !== workerId) {
       return { status: 'lease_ownership_mismatch' as const, currentOwner: job.workerId };
+    }
+    if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+      return { status: 'lease_expired' as const, expiredAt: job.leaseExpiresAt };
     }
 
     let outputStorageObjectId: string | null = job.outputStorageObjectId;

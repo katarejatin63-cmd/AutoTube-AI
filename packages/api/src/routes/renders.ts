@@ -7,7 +7,7 @@ import {
   type MediaJobState
 } from '@autotube/shared';
 import type { StorageRepository } from '../db/types.js';
-import { buildServerRenderManifest } from '../rendering/renderManifestService.js';
+import { buildServerRenderManifest, cleanupOrphanedRenderOutputs } from '../rendering/renderManifestService.js';
 import type { StructuredLogger } from '../security/logger.js';
 import {
   requireOwnerAuth,
@@ -224,6 +224,9 @@ export function createRendersRouter({ repo, logger, storage }: CreateRendersRout
           note: 'Cancelled by owner',
           stageLabel: 'Cancelled by owner'
         });
+        if (updated) {
+          await cleanupOrphanedRenderOutputs(repo, storage, updated);
+        }
         if (existing.taskId) {
           await repo
             .transitionTask(existing.taskId, 'CANCELLED', {
@@ -268,6 +271,13 @@ export function createRendersRouter({ repo, logger, storage }: CreateRendersRout
           errorMessage: null,
           incrementRetry: true
         });
+        if (existing.taskId) {
+          const pairedTask = await repo.getTaskById(req.authUser!.id, existing.taskId);
+          if (pairedTask && (pairedTask.state === 'FAILED' || pairedTask.state === 'BLOCKED')) {
+            await repo.transitionTask(existing.taskId, 'RETRY_PENDING', { eventName: 'RENDER_MANUAL_RETRY' }).catch(() => {});
+            await repo.transitionTask(existing.taskId, 'QUEUED', { eventName: 'RENDER_REQUEUED' }).catch(() => {});
+          }
+        }
         res.json({ job: updated });
       } catch (err) {
         res.status(409).json({

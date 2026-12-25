@@ -21,6 +21,8 @@ export interface AppConfig {
   sessionTtlHours: number;
   maxDailyWorkerRuns: number;
   maxMonthlyWorkerRuns: number;
+  maxMonthlyWorkerMinutes: number;
+  schedulerDispatchCooldownSec: number;
   googleOAuth: {
     clientId: string | null;
     clientSecret: string | null;
@@ -174,6 +176,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlHours: parsePositiveInt(env.SESSION_TTL_HOURS, 168),
     maxDailyWorkerRuns: parsePositiveInt(env.MAX_DAILY_WORKER_RUNS, 12),
     maxMonthlyWorkerRuns: parsePositiveInt(env.MAX_MONTHLY_WORKER_RUNS, 100),
+    maxMonthlyWorkerMinutes: parsePositiveInt(env.MAX_MONTHLY_WORKER_MINUTES, 1500),
+    schedulerDispatchCooldownSec: parsePositiveInt(env.SCHEDULER_DISPATCH_COOLDOWN_SEC, 600),
     googleOAuth: {
       clientId: env.GOOGLE_CLIENT_ID?.trim() || null,
       clientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || null,

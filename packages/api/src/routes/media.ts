@@ -152,6 +152,21 @@ export function createMediaRouter({
         return;
       }
       const data = await storage.readObject(asset.objectKey);
+      const actualSha = crypto.createHash('sha256').update(data).digest('hex');
+      if (actualSha !== asset.checksumSha256) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'STORAGE_CHECKSUM_MISMATCH',
+          severity: 'high',
+          source: 'media_asset_download',
+          ipAddress: req.ip ?? null,
+          details: { assetId: asset.id, expectedSha: asset.checksumSha256, actualSha }
+        });
+        res.status(500).json({
+          error: 'STORAGE_INTEGRITY_ERROR',
+          message: 'Stored artifact checksum does not match registered SHA-256'
+        });
+        return;
+      }
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, no-store');

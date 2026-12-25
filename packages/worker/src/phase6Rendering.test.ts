@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RENDER_PROFILES } from '@autotube/shared';
+import { runWorkerCycle } from './index.js';
 import { executeFfmpegArgs, probeFfmpegCapabilities } from './rendering/FFmpegExecutor.js';
 import { validateRenderedVideoWithFfprobe } from './rendering/FFprobeValidator.js';
 import { validateAndBuildRenderManifest } from './rendering/RenderManifestBuilder.js';
@@ -347,4 +350,93 @@ describe('Phase 6: Cloud FFmpeg Rendering Engine & FFprobe QA Validator', () => 
       })
     ).toThrow(/INVALID_MANIFEST/);
   });
+
+  it('recovers cleanly from asset download checksum mismatch and interrupted output upload during render worker cycle', async () => {
+    const img1 = createSolidSceneBmp(320, 180, [10, 20, 30], [80, 120, 200]);
+    const narr = createTwoToneWav(2, 22050);
+    const assetMap = new Map([
+      [VIS_1, { id: VIS_1, mediaType: 'visual' as const, origin: 'ORIGINAL_FIXTURE' as const, sizeBytes: img1.byteLength, mimeType: 'image/bmp', validationStatus: 'valid' as const }],
+      [AUD_1, { id: AUD_1, mediaType: 'audio' as const, origin: 'ORIGINAL_FIXTURE' as const, sizeBytes: narr.byteLength, mimeType: 'audio/wav', validationStatus: 'valid' as const }]
+    ]);
+    const manifest = validateAndBuildRenderManifest({
+      channelId: CHANNEL_ID,
+      assetMap,
+      input: {
+        projectId: PROJECT_ID,
+        format: 'landscape',
+        profile: 'eco',
+        fps: 30,
+        scenes: [{ sceneId: 'sc-1', order: 0, visualAssetId: VIS_1, audioAssetId: AUD_1, durationSec: 2, motion: 'static', transition: 'none', transitionDurationSec: 0 }],
+        audio: { allowSilentPreview: false, backgroundMusicVolume: 0, normalizeLoudness: false, targetLufs: -16, fadeInSec: 0.1, fadeOutSec: 0.1 },
+        subtitles: { burnIn: false, keepSidecar: false, style: 'clean_bottom', language: 'English' },
+        branding: { showTitleCard: false, accentColorHex: '#6366f1' },
+        thumbnail: { extractPoster: false },
+        idempotencyKey: 'worker-fail-recovery-1'
+      }
+    });
+
+    const completions: Array<Record<string, unknown>> = [];
+    let corruptAsset = true;
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (req.url === '/api/v1/workers/heartbeat') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ worker: { workerId: body.workerId, environment: body.environment, capabilities: body.capabilities, status: 'online', lastSeenAt: new Date().toISOString(), startedAt: new Date().toISOString(), ffmpegVersion: body.ffmpegVersion } }));
+          return;
+        }
+        if (req.url === '/api/v1/workers/render-jobs/lease') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ job: { id: 'job-fail-1', userId: 'u1', channelId: CHANNEL_ID, projectId: PROJECT_ID, taskId: null, idempotencyKey: 'k1', state: 'PROCESSING', profile: 'eco', format: 'landscape', outputOrigin: 'ORIGINAL_FIXTURE', manifest, inputAssetIds: [VIS_1, AUD_1], retryCount: 0, maxRetries: 2, stateHistory: [], isRemoteCloudVerified: false, stageLabel: 'PROCESSING', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } }));
+          return;
+        }
+        if (req.url?.includes(`/assets/${VIS_1}`)) {
+          res.setHeader('Content-Type', 'image/bmp');
+          res.setHeader('X-AutoTube-Asset-Ext', 'bmp');
+          res.setHeader('X-AutoTube-Asset-Sha256', corruptAsset ? '0'.repeat(64) : crypto.createHash('sha256').update(img1).digest('hex'));
+          res.end(img1);
+          return;
+        }
+        if (req.url?.includes(`/assets/${AUD_1}`)) {
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('X-AutoTube-Asset-Ext', 'wav');
+          res.end(narr);
+          return;
+        }
+        if (req.url?.endsWith('/upload-output')) {
+          res.statusCode = 502;
+          res.end('Upstream storage gateway interruption');
+          return;
+        }
+        if (req.url?.endsWith('/complete')) {
+          completions.push(body);
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ job: { id: 'job-fail-1', state: body.retryable ? 'QUEUED' : body.state } }));
+          return;
+        }
+        res.statusCode = 200;
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = srv.address() as { port: number };
+      const res1 = await runWorkerCycle({ apiBaseUrl: `http://127.0.0.1:${addr.port}`, workerSecret: 'w-sec', workerId: 'w-1' });
+      expect(res1.finalState).toBe('QUEUED');
+      expect(completions[0]!.state).toBe('FAILED');
+      expect(completions[0]!.retryable).toBe(true);
+      expect(String(completions[0]!.errorMessage)).toContain('checksum mismatch');
+
+      // Second attempt: asset valid, upload fails with 502 -> reports retryable failure cleanly without READY
+      corruptAsset = false;
+      const res2 = await runWorkerCycle({ apiBaseUrl: `http://127.0.0.1:${addr.port}`, workerSecret: 'w-sec', workerId: 'w-1' });
+      expect(res2.finalState).toBe('QUEUED');
+      expect(completions[1]!.state).toBe('FAILED');
+      expect(String(completions[1]!.errorMessage)).toContain('502');
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  }, 30_000);
 });

@@ -190,7 +190,7 @@ export function createApp({
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/renders', createRendersRouter({ repo, logger, storage: storageAdapter }));
   app.use('/api/v1/workers', createWorkersRouter(config, repo, logger, storageAdapter));
-  app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger));
+  app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger, storageAdapter));
   app.use('/api/v1/shield', createShieldRouter(repo, logger));
 
   app.get(

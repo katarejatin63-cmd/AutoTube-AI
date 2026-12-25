@@ -2,21 +2,22 @@
 
 **Cost Policy:** Hard limit of INR 0 additional spending. No credit card required, no automatic billing, no Docker, no GPU rental, no hidden local laptop fallback for cloud rendering.
 
-## 1. Local Development Host Audit (Updated Phase 6, 2026-12-25)
+## 1. Local Development Host Audit (Updated Phase 6.1, 2026-12-25)
 - **OS:** Microsoft Windows 10 (`x64`)
-- **Node.js / pnpm:** `v24.21.0` / `12.14.0`
-- **FFmpeg / FFprobe:** `ffmpeg 9.1-essentials_build-www.gyan.dev` & `ffprobe 9.1` (`--enable-libx264`, `--enable-libass`, `--enable-libfreetype`, `--enable-libfribidi`, `--enable-libharfbuzz`, `--enable-fontconfig`, `--enable-libwebp`). Verified encoders: `libx264`, `aac`, `libmp3lame`. Verified filters: `subtitles`, `ass`, `xfade`, `acrossfade`, `zoompan`, `loudnorm`, `drawtext`.
+- **Node.js / pnpm:** `v24.21.0` / `12.14.0` (`pnpm-lock.yaml` with `node-linker=hoisted`)
+- **FFmpeg / FFprobe:** `ffmpeg 9.1-essentials_build-www.gyan.dev` & `ffprobe 9.1` (`libx264`, `aac`, `libmp3lame`, `ass`, `subtitles`, `xfade`, `acrossfade`, `zoompan`, `loudnorm`, `drawtext`).
 - **Hindi Devanagari Fonts Verified on Windows Host:** `Nirmala.ttf` (`Nirmala UI`), `mangal.ttf`, `aparaj.ttf`, `kokila.ttf`, `utsaah.ttf`.
+- **Cloud CLI & Provisioning Audit (Phase 6.1):** `gh` CLI = missing, `wrangler` CLI = missing, Git remote = unset, `.env` = absent, `DATABASE_URL` = unset, `AUTOTUBE_API_URL` = unset, `SUPABASE_*` = unset, `B2_*` = unset, `GITHUB_DISPATCH_TOKEN` = unset.
 
 ## 2. Official Free Cloud Infrastructure Strategy
-| Service | Free-Tier Quotas | Rendering / Worker Role | Card / Billing Protection |
+| Service | Free-Tier Quotas | Rendering / Worker Role | Zero-Cost & Timeout Guardrails |
 |---|---|---|---|
-| **Render Free Web Service** | 750 instance hrs/mo, 512 MB RAM, 0.1 CPU | Cloud API Gateway only (never runs FFmpeg) | No card required |
-| **GitHub Actions (`ubuntu-latest`)** | Private repo: **2,000 mins/mo** Linux + 500 MB artifacts | Ephemeral bounded batch worker (`.github/workflows/cloud-worker.yml`). Installs **`ffmpeg` + `fonts-noto-core`** (for `Noto Sans Devanagari` Hindi ASS subtitles, no Docker!). CPU-only `ECO`/`STANDARD` profiles (`2` threads). | No card required; blocks at quota |
-| **Cloudflare Workers Cron** | 100k req/day, 5 Cron triggers, 10 ms CPU | Lightweight scheduler dispatch only (zero media work) | No card required *(R2 requires card — prohibited)* |
+| **Render Free Web Service** | 750 instance hrs/mo, 512 MB RAM, 0.1 CPU | Cloud API Gateway only (never runs FFmpeg) | No card required; sleeps after 15m idle |
+| **GitHub Actions (`ubuntu-latest`)** | Private repo: **2,000 mins/mo** Linux + 500 MB artifacts | Ephemeral bounded batch worker (`.github/workflows/cloud-worker.yml`, `timeout-minutes: 25`, `fonts-noto-core`, pre-flight secret check, no Docker). | `MAX_DAILY_WORKER_RUNS=12`, `MAX_MONTHLY_WORKER_RUNS=100`, `MAX_MONTHLY_WORKER_MINUTES=1500` |
+| **Cloudflare Workers Cron** | 100k req/day, 5 Cron triggers, 10 ms CPU | Lightweight scheduler dispatch only (`*/15 * * * *` -> `POST /api/v1/scheduler/tick`, zero media work) | `SCHEDULER_DISPATCH_COOLDOWN_SEC=600` + active-lease dedup; no R2 (card required) |
 | **Supabase Free / Neon Free** | 500 MB PG / 1 GB PG; Supabase Storage **50 MB max single file** | PG (`001`–`007`); Supabase Storage fits `ECO` (`<= 45 MB`), thumbnails, audio & subtitles | No card required |
-| **Backblaze B2 Free (Private)** | 10 GB total, 1 GB/day egress | Required for `STANDARD` renders `> 50 MB` (`<= 500 MB`) | No card required for private buckets |
+| **Backblaze B2 Free (Private)** | 10 GB total, 1 GB/day egress | Required for `STANDARD` renders `> 50 MB` (`<= 500 MB`) | Private buckets only; 9 GB app cap |
 
-## 3. Remote Verification Status
-- Local Windows FFmpeg 9.1 rendering (`ECO` `1280×720` & `720×1280` with Hindi ASS subtitles) is **FUNCTIONALLY VERIFIED**.
-- **Remote GitHub Actions Ubuntu rendering remains `UNVERIFIED`** until `AUTOTUBE_API_URL`, `WORKER_SHARED_SECRET`, `DATABASE_URL`, and storage keys are provisioned on GitHub/Render.
+## 3. Verification Status (Phase 6.1 Honest Separation)
+- **Local / Mocked / Sandbox Verification:** Production config failure exits, redacted PG connection refusal handling, mocked Supabase & Backblaze B2 storage adapters, Cloudflare Cron dispatch + duplicate-dispatch cooldown + monthly minute quota, lease expiry/orphan cleanup, and local loopback compiled-worker FFmpeg render (`1280×720` Hindi ECO MP4) are **VERIFIED LOCALLY**.
+- **Live Remote Cloud Verification (`PostgreSQL`, `Render`, `GitHub Actions`, `Cloudflare Cron`, `Supabase Storage` / `Backblaze B2`):** **`UNVERIFIED / BLOCKED`** until owner provisions external free accounts, git remote, and environment secrets.

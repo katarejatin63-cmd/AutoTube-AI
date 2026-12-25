@@ -4,10 +4,13 @@ import {
   type CreateRenderJobInput,
   type MediaAssetOrigin,
   type MediaAssetRecord,
+  type RenderJobRecord,
   type RenderManifest,
   type RenderOutputOrigin,
   type RenderSceneSpec
 } from '@autotube/shared';
+import type { StorageRepository } from '../db/types.js';
+import type { ArtifactStorageAdapter } from '../storage/artifactStorage.js';
 
 function deriveOutputOrigin(origins: MediaAssetOrigin[]): RenderOutputOrigin {
   const unique = new Set(origins.filter((o) => o !== 'UNAVAILABLE'));
@@ -162,4 +165,29 @@ export function buildServerRenderManifest(params: {
   });
 
   return { manifest, inputAssetIds: Array.from(inputAssetIds) };
+}
+
+/**
+ * Deletes uncommitted worker-uploaded render artifacts (MP4/poster/subtitle sidecar)
+ * when a render job fails terminally, is blocked, or is cancelled without reaching READY.
+ */
+export async function cleanupOrphanedRenderOutputs(
+  repo: StorageRepository,
+  storage: ArtifactStorageAdapter | undefined,
+  job: RenderJobRecord
+): Promise<number> {
+  if (!storage || job.state === 'READY') return 0;
+  const projectAssets = await repo.listMediaAssets(job.userId, { projectId: job.projectId });
+  const nowIso = new Date().toISOString();
+  let removed = 0;
+
+  for (const asset of projectAssets) {
+    const taggedJobId =
+      typeof asset.metadata?.renderJobId === 'string' ? asset.metadata.renderJobId : null;
+    if (taggedJobId !== job.id) continue;
+    await storage.deleteObject(asset.objectKey).catch(() => {});
+    await repo.markMediaAssetDeleted(job.userId, asset.id, nowIso).catch(() => {});
+    removed++;
+  }
+  return removed;
 }

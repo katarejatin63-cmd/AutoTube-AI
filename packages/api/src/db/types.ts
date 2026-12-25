@@ -260,6 +260,9 @@ export interface StorageRepository {
     details?: Record<string, unknown>;
   }): Promise<void>;
   countWorkerDispatchRunsSince(sinceIso: string): Promise<number>;
+  getLatestWorkerDispatchAt(): Promise<string | null>;
+  hasActiveWorkerLease(nowIso?: string): Promise<boolean>;
+  estimateMonthlyWorkerMinutesSince(sinceIso: string): Promise<number>;
 
   recordStorageObject(input: {
     taskId?: string | null;
@@ -712,6 +715,7 @@ export interface StorageRepository {
   ): Promise<MediaGenerationHistoryRecord[]>;
 
   // Phase 6: Cloud FFmpeg Video Render Jobs & QA Verification
+  countQueuedRenderJobs(): Promise<number>;
   countActiveRenderJobs(userId: string): Promise<number>;
   createRenderJob(input: {
     userId: string;
@@ -749,7 +753,7 @@ export interface StorageRepository {
       incrementRetry?: boolean;
     }
   ): Promise<RenderJobRecord | null>;
-  reclaimExpiredRenderJobLeases(): Promise<number>;
+  reclaimExpiredRenderJobLeases(nowIso?: string): Promise<RenderJobRecord[]>;
   claimNextQueuedRenderJob(workerId: string, leaseSeconds: number): Promise<RenderJobRecord | null>;
   renewRenderJobLease(
     jobId: string,
@@ -760,6 +764,7 @@ export interface StorageRepository {
     | { status: 'updated'; job: RenderJobRecord }
     | { status: 'not_found' }
     | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'lease_expired'; expiredAt: string }
     | { status: 'invalid_state'; currentState: MediaJobState }
   >;
   completeLeasedRenderJob(
@@ -783,6 +788,7 @@ export interface StorageRepository {
     | { status: 'updated'; job: RenderJobRecord }
     | { status: 'not_found' }
     | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'lease_expired'; expiredAt: string }
     | { status: 'invalid_state'; currentState: MediaJobState }
     | { status: 'qa_validation_required'; reason: string }
   >;

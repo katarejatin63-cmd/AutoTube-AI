@@ -18,6 +18,7 @@ import {
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
 import { buildSafeMediaObjectKey } from '../media/mediaSecurity.js';
+import { cleanupOrphanedRenderOutputs } from '../rendering/renderManifestService.js';
 import type { StructuredLogger } from '../security/logger.js';
 import {
   requireOwnerAuth,
@@ -298,6 +299,10 @@ export function createWorkersRouter(
         res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active render lease' });
         return;
       }
+      if (outcome.status === 'lease_expired') {
+        res.status(409).json({ error: 'LEASE_EXPIRED', message: `Render lease expired at ${outcome.expiredAt}` });
+        return;
+      }
       if (outcome.status === 'invalid_state') {
         res.status(409).json({ error: 'INVALID_STATE', message: `Cannot renew render lease in state ${outcome.currentState}` });
         return;
@@ -331,6 +336,10 @@ export function createWorkersRouter(
         res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active lease for asset download' });
         return;
       }
+      if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+        res.status(409).json({ error: 'LEASE_EXPIRED', message: `Render lease expired at ${job.leaseExpiresAt}` });
+        return;
+      }
       const assetId = String(req.params.assetId);
       if (!job.inputAssetIds.includes(assetId)) {
         res.status(403).json({ error: 'ASSET_NOT_IN_MANIFEST', message: 'Requested asset is not declared in render manifest' });
@@ -342,6 +351,18 @@ export function createWorkersRouter(
         return;
       }
       const data = await storage.readObject(asset.objectKey);
+      const actualSha = crypto.createHash('sha256').update(data).digest('hex');
+      if (actualSha !== asset.checksumSha256) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'STORAGE_CHECKSUM_MISMATCH',
+          severity: 'high',
+          source: 'worker_render_asset_download',
+          ipAddress: req.ip ?? null,
+          details: { jobId: job.id, assetId: asset.id, expectedSha: asset.checksumSha256, actualSha }
+        });
+        res.status(500).json({ error: 'STORAGE_INTEGRITY_ERROR', message: 'Stored input asset checksum mismatch' });
+        return;
+      }
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('X-AutoTube-Asset-Ext', asset.fileExtension);
       res.setHeader('X-AutoTube-Asset-Sha256', asset.checksumSha256);
@@ -368,6 +389,10 @@ export function createWorkersRouter(
       }
       if ((job.state !== 'PROCESSING' && job.state !== 'VALIDATING') || job.workerId !== payload.workerId) {
         res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active render lease' });
+        return;
+      }
+      if (job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) < Date.now()) {
+        res.status(409).json({ error: 'LEASE_EXPIRED', message: `Render lease expired at ${job.leaseExpiresAt}` });
         return;
       }
 
@@ -526,6 +551,10 @@ export function createWorkersRouter(
         res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active render lease' });
         return;
       }
+      if (outcome.status === 'lease_expired') {
+        res.status(409).json({ error: 'LEASE_EXPIRED', message: `Render lease expired at ${outcome.expiredAt}` });
+        return;
+      }
       if (outcome.status === 'qa_validation_required') {
         res.status(400).json({ error: 'QA_VALIDATION_REQUIRED', message: outcome.reason });
         return;
@@ -534,18 +563,47 @@ export function createWorkersRouter(
         res.status(409).json({ error: 'INVALID_STATE', message: `Cannot complete render job in state ${outcome.currentState}` });
         return;
       }
+
+      if (outcome.job.state === 'FAILED' || outcome.job.state === 'BLOCKED') {
+        await cleanupOrphanedRenderOutputs(repo, storage, outcome.job);
+      }
+
       if (outcome.job.taskId) {
-        const taskTarget = outcome.job.state === 'READY' ? 'ANALYZED' : outcome.job.state === 'BLOCKED' ? 'BLOCKED' : 'FAILED';
-        await repo
-          .transitionTask(outcome.job.taskId, taskTarget, {
-            eventName: `RENDER_${outcome.job.state}`,
-            verificationEvidence: {
-              renderJobId: outcome.job.id,
-              outputChecksumSha256: outcome.job.outputChecksumSha256,
-              isRemoteCloudVerified: outcome.job.isRemoteCloudVerified
-            }
-          })
-          .catch(() => {});
+        if (outcome.job.state === 'QUEUED') {
+          await repo
+            .completeLeasedTask(outcome.job.taskId, payload.workerId, 'FAILED', {
+              retryable: true,
+              errorInfo: outcome.job.errorMessage ?? 'Render failed; requeued for retry'
+            })
+            .catch(() => {});
+        } else {
+          const taskTarget =
+            outcome.job.state === 'READY' ? 'ANALYZED' : outcome.job.state === 'BLOCKED' ? 'BLOCKED' : 'FAILED';
+          const taskSync = await repo
+            .completeLeasedTask(outcome.job.taskId, payload.workerId, taskTarget, {
+              retryable: false,
+              verificationEvidence: {
+                renderJobId: outcome.job.id,
+                outputChecksumSha256: outcome.job.outputChecksumSha256,
+                isRemoteCloudVerified: outcome.job.isRemoteCloudVerified
+              },
+              errorInfo: outcome.job.errorMessage
+            })
+            .catch(() => null);
+          if (!taskSync || taskSync.status !== 'updated') {
+            await repo
+              .transitionTask(outcome.job.taskId, taskTarget, {
+                eventName: `RENDER_${outcome.job.state}`,
+                verificationEvidence: {
+                  renderJobId: outcome.job.id,
+                  outputChecksumSha256: outcome.job.outputChecksumSha256,
+                  isRemoteCloudVerified: outcome.job.isRemoteCloudVerified
+                },
+                errorInfo: outcome.job.errorMessage
+              })
+              .catch(() => {});
+          }
+        }
       }
       res.json({ job: outcome.job });
     })

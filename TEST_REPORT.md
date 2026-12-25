@@ -1,37 +1,28 @@
-# TEST_REPORT.md — Executable Acceptance & Phase 6 Verification Log
+# TEST_REPORT.md — Executable Acceptance & Verification Log
 
 Tests are recorded **only after execution** with exact environment, command, expected outcome, observed output, and limitations.
 
-## Execution Environment (2026-12-25, Phase 6 Post-Edit)
+## 1. Execution Environment (2026-12-25, Phase 6.1 Post-Edit)
 - **Host OS:** Microsoft Windows 10 (`x64`)
 - **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1-essentials_build-www.gyan.dev`, FFprobe `9.1`, Electron `36.9.5`, Hindi font `Nirmala UI` (`C:\Windows\Fonts\Nirmala.ttf`)
-- **Commands Executed After Final Source Edit:**
-  - `pnpm typecheck` — passed (exit `0`) across `@autotube/shared`, `@autotube/api`, `@autotube/worker`, and `@autotube/desktop` (React + Electron `tsconfig`).
-  - `pnpm build` — passed (exit `0`, `apps/desktop/dist/assets/index-B9eXGsMC.js` `393.86 kB` / `393863` bytes, `build:electron` succeeded).
-  - `pnpm test` — passed (**43/43 tests** across `10` files, exit `0`):
-    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed** (`3.40s`).
-    - `@autotube/api`: **32/32 passed** (`7` files, `28.69s`): `api.test.ts` (`7`), `youtubeOAuth.test.ts` (`5`), `phase3BrainSkills.test.ts` (`6`), `phase4ContentEngine.test.ts` (`4`), `phase4_1Hardening.test.ts` (`5`), `phase5AMedia.test.ts` (`4`), `phase6RendersApi.test.ts` (`1`).
-    - `@autotube/worker`: **8/8 passed** (`2` files, `22.08s`): `worker.test.ts` (`4`), `phase6Rendering.test.ts` (`4`).
-  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): API health `200 ok` (`sqlite-dev`), `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`, `health.ok: true`).
-  - Desktop Bundle Secret Scan (`apps/desktop/dist/assets/index-B9eXGsMC.js`, `393863` bytes): `0` real secret values; only UI labels (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`).
+- **Mocked / Local vs Remote Classification:** All Phase 6.1 runs occurred locally on Windows (`SQLite`, `LocalTempArtifactStorage`, `mocked fetch` for Supabase/B2/GitHub/Cloudflare). No remote cloud accounts or secrets exist in this environment.
 
-## Verified Real FFmpeg Render Artifacts (Local Windows `win32-x64-local`, `ORIGINAL_FIXTURE`)
-
-| Artifact | Format / Profile | Size / SHA-256 | Video / Audio / FPS | Duration & Sync | Subtitles / Visual Verification | FFprobe QA |
-|---|---|---|---|---|---|---|
-| Landscape Hindi MP4 (`verify-l`) | `16:9` `1280×720` (`eco`) | `94,970` bytes / `58af441c5b23f55a93da08d5d34dfbec30c9b335d018389c0ae19b2d6bbd0680` | `h264` / `aac` / `30 fps` (`libx264`, `2` threads, `12,240 ms`) | `4.60s` (`0.00s` drift vs expected `4.60s`, `0.00s` A/V drift) | `bold_box` `ASS` Hindi (`Nirmala UI`), `textfile=` overlay `"AutoTube AI 16:9"`, watermark `"Vigyan Bharat Test"`; **visually inspected** `landscape-poster.png` — Devanagari conjuncts (`नमस्ते! यह ऑटो-ट्यूब हिंदी उपशीर्षक परीक्षण है।`) rendered crisply with zero tofu boxes. | **12/12 PASSED** |
-| Vertical Hindi Shorts MP4 (`verify-v`) | `9:16` `720×1280` (`eco`) | `57,767` bytes / `643045b427d10d69d8abbd99a181573c653403003f1718b2b029aca5eb89b01f` | `h264` / `aac` / `30 fps` (`libx264`, `2` threads, `4,966 ms`) | `2.50s` (`0.00s` drift vs expected `2.50s`, `0.00s` A/V drift) | `shorts_center` `ASS` Hindi (`Nirmala UI`) over non-stretched `1280×720` landscape graphic; **visually inspected** `vertical-poster.png` — centered two-line Devanagari text sharp, zero horizontal stretching. | **12/12 PASSED** |
-
-*(Poster frames were extracted directly from the rendered MP4s and are NOT AI-generated thumbnails. Both artifacts used `ORIGINAL_FIXTURE` sine tones and generated graphics — NOT AI-generated videos or speech.)*
-
-## Phase 6 Test Matrix (Local vs Remote Cloud)
-
-| Test / Requirement | Mode | Status | Evidence & Limitations |
+## 2. Post-Edit Command & Test Matrix
+| Check | Scope / Environment | Outcome | Observed Evidence |
 |---|---|---|---|
-| FFmpeg 9.1 capability & Devanagari font probe | Local Windows | PASSED | `libx264`, `aac`, `ass`, `xfade`, `zoompan`, `loudnorm`, `drawtext`, `Nirmala UI` detected. |
-| Landscape `16:9` multi-scene (`zoom_in`, `pan_right`, `crossfade`, `loudnorm`, music mix, watermark, Hindi ASS, poster PNG) | Local FFmpeg 9.1 (`ORIGINAL_FIXTURE`) | PASSED | `phase6Rendering.test.ts` passed (`13.49s`); `isRemoteCloudExecution: false`. |
-| Vertical `9:16` adaptation from `1280×720` source + Hindi `shorts_center` ASS + poster PNG | Local FFmpeg 9.1 (`ORIGINAL_FIXTURE`) | PASSED | `phase6Rendering.test.ts` passed (`4.93s`); exact `720×1280` (`9:16`). |
-| Security: null-byte injection, workspace path traversal & cleanup, missing Hindi font (`HINDI_FONT_UNAVAILABLE`), corrupted MP4 rejection, missing narration, invalid aspect ratio | Local Unit | PASSED | All adversarial cases rejected explicitly. |
-| Render API (`007`), concurrency/quota caps, idempotency, worker lease security, `ASSET_NOT_IN_MANIFEST`, MP4 `ftyp` magic bytes, `QA_VALIDATION_REQUIRED`, retry requeue, cancel & DB restart persistence | Local SQLite + `LocalTempArtifactStorage` | PASSED | `phase6RendersApi.test.ts` passed cleanly (`isRemoteCloudVerified: false`). |
-| Remote GitHub Actions `ubuntu-latest` Cloud Rendering | Remote Cloud | **`UNVERIFIED`** | Workflow updated with `fonts-noto-core`, but remote secrets/storage/DB are unprovisioned locally. |
-| Live AI TTS / Image / ASR / LLM & Live PostgreSQL (`001`–`007`) | External Providers | **`BLOCKED` / `REQUIRES AUTHORIZATION`** | Unconfigured in workspace. |
+| `pnpm typecheck` | All 4 packages (`shared`, `api`, `worker`, `desktop` React + Electron) | **PASSED (exit 0)** | Zero TypeScript diagnostics after final edit (`task-1622`). |
+| `pnpm build` | Production JS/TS/Vite/Electron build | **PASSED (exit 0)** | `dist/assets/index-B9eXGsMC.js` (`393.86 kB`, `gzip: 108.14 kB`) + `dist-electron` CommonJS manifest. |
+| `pnpm test` (`@autotube/shared`) | `src/shared.test.ts` | **PASSED (`3/3`, `1.64s`)** | State machine & redaction unit assertions passed. |
+| `pnpm test` (`@autotube/api`) | 8 files (`api.test.ts`, `youtubeOAuth.test.ts`, `phase3BrainSkills.test.ts`, `phase4ContentEngine.test.ts`, `phase4_1Hardening.test.ts`, `phase5AMedia.test.ts`, `phase6RendersApi.test.ts`, **`phase6_1CloudReadiness.test.ts`**) | **PASSED (`36/36`, `15.71s`)** | Includes 4 new Phase 6.1 suites: PG redaction/failure, mocked Supabase/B2 private auth & B2 path encoding, Cloudflare Cron + duplicate-dispatch cooldown + monthly minute quota, expired lease `409`, orphan cleanup, task/render sync, and SHA-256 read integrity check. |
+| `pnpm test` (`@autotube/worker`) | 2 files (`worker.test.ts`, `phase6Rendering.test.ts`) | **PASSED (`9/9`, `15.71s`)** | Includes Landscape `16:9` & Vertical `9:16` Hindi renders + new asset checksum mismatch & HTTP 502 upload interruption recovery suite (**48/48 total Vitest tests passed**). |
+| Production Startup Failure Check (`p6_1_verify.cjs`) | Compiled `packages/api/dist/server.js` (`NODE_ENV=production`) | **PASSED (exited `1` as required)** | `STORAGE_DRIVER=sqlite` rejected (`exit 1`); unreachable `postgresql://owner:TopSecretPgPass99@127.0.0.1:1/autotube` exited `1` (`connect ECONNREFUSED 127.0.0.1:1`) with password redacted cleanly (`task-1632`). |
+| Local Loopback Compiled HTTP E2E (`p6_1_verify.cjs`) | Compiled API `server.js` (`sqlite-dev` + `local_temp`) + Compiled Worker `dist/index.js --once` + Real `ffmpeg 9.1` | **PASSED (exit 0)** | 2-scene Hindi SRT `eco` `landscape` render (`ORIGINAL_FIXTURE`): `state=READY`, `isRemoteCloudVerified=false`, `1280x720`, `h264/aac`, `73,581` bytes, SHA-256 `058a140da3c0c116e843f0a1307eb9f78cca1bc03f552a721bc307ec7506acd5`, `renderDurationMs=3982`, paired task synced (`queuedCount=0` on subsequent `/scheduler/tick`), MP4 HTTP download `shaMatch=true` (`task-1632`). |
+| Electron & Worker Smoke (`e2e-smoke.cjs`) | Live API + `worker --once` + Electron `36.9.5` | **PASSED (exit 0)** | `API_HEALTH: ok (sqlite-dev)`, `WORKER_EXIT: 0`, `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`, `health.ok: true`). |
+| Live Remote PostgreSQL (`001`–`007`) | External Supabase/Neon `DATABASE_URL` | **`BLOCKED`** | `DATABASE_URL=UNSET`. |
+| Live GitHub Actions `ubuntu-latest` Render | Remote `cloud-worker.yml` + `AUTOTUBE_API_URL` | **`UNVERIFIED / BLOCKED`** | No git remote configured; `gh` CLI unavailable; repository secrets unset. |
+| Live Cloudflare Cron & Remote Storage (`Supabase`/`B2`) | Live deployed Cloudflare Worker + remote private bucket | **`UNVERIFIED / BLOCKED`** | `wrangler` CLI unavailable; `SUPABASE_*`, `B2_*`, `AUTOTUBE_API_URL` unset. |
+
+## 3. Verified Local FFmpeg Fixture Artifacts (Phase 6)
+- **Landscape `verify-l` (`win32-x64-local`, `ORIGINAL_FIXTURE`):** `1280×720` (`eco`), `94,970` B, SHA-256 `58af441c5b23f55a93da08d5d34dfbec30c9b335d018389c0ae19b2d6bbd0680`, `h264`/`aac`/`30 fps`, `4.60s` (`0.00s` A/V drift), **12/12 FFprobe checks**, visually inspected `landscape-poster.png`.
+- **Vertical `verify-v` (`win32-x64-local`, `ORIGINAL_FIXTURE`):** `720×1280` (`eco`), `57,767` B, SHA-256 `643045b427d10d69d8abbd99a181573c653403003f1718b2b029aca5eb89b01f`, `h264`/`aac`/`30 fps`, `2.50s` (`0.00s` A/V drift), **12/12 FFprobe checks**, visually inspected `vertical-poster.png`.
+- **Compiled HTTP E2E Render (`p6_1_verify.cjs`, `win32-x64-local`, `ORIGINAL_FIXTURE`):** `1280×720` (`eco`), `73,581` B, SHA-256 `058a140da3c0c116e843f0a1307eb9f78cca1bc03f552a721bc307ec7506acd5`, **12/12 FFprobe checks**.

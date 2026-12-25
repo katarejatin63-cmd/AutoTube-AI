@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { redactString } from '@autotube/shared';
 import { loadConfig } from '../config.js';
 import { createStorageRepository } from './factory.js';
 
@@ -6,6 +7,7 @@ async function main() {
   const cfg = loadConfig();
   const repo = createStorageRepository({
     driver: cfg.storageDriver,
+    nodeEnv: cfg.nodeEnv,
     databaseUrl: cfg.databaseUrl,
     sqlitePath: cfg.sqlitePath
   });
@@ -19,6 +21,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Migration failed:', err instanceof Error ? err.message : err);
+  console.error('Migration failed:', redactString(err instanceof Error ? err.message : String(err)));
   process.exit(1);
 });

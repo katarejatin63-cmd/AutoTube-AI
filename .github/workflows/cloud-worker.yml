@@ -18,8 +18,18 @@ concurrency:
 jobs:
   run-batch-worker:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
+      - name: Verify required secrets without leaking values
+        env:
+          HAS_API_URL: ${{ secrets.AUTOTUBE_API_URL != '' }}
+          HAS_WORKER_SECRET: ${{ secrets.WORKER_SHARED_SECRET != '' }}
+        run: |
+          if [ "$HAS_API_URL" != "true" ] || [ "$HAS_WORKER_SECRET" != "true" ]; then
+            echo "Missing AUTOTUBE_API_URL or WORKER_SHARED_SECRET repository secret; aborting before runner package setup."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
