@@ -6,13 +6,17 @@ import type { AppConfig } from './config.js';
 import type { StorageRepository } from './db/types.js';
 import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { asyncRoute } from './routes/helpers.js';
 import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
+import { createSkillsRouter } from './routes/skills.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { createWorkersRouter } from './routes/workers.js';
 import { createYoutubeRouter } from './routes/youtube.js';
+import type { AiInferenceProvider } from './ai/providerAdapter.js';
+import type { SkillFetchLike } from './skills/githubSkillInspector.js';
 import { StructuredLogger } from './security/logger.js';
 import {
   attachCorrelationAndLogging,
@@ -36,13 +40,17 @@ export interface CreateAppOptions {
   repo: StorageRepository;
   logger?: StructuredLogger;
   fetchImpl?: FetchLike;
+  skillFetchImpl?: SkillFetchLike;
+  aiProvider?: AiInferenceProvider;
 }
 
 export function createApp({
   config,
   repo,
   logger = new StructuredLogger(),
-  fetchImpl
+  fetchImpl,
+  skillFetchImpl,
+  aiProvider
 }: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
@@ -112,6 +120,8 @@ export function createApp({
 
   app.use('/api/v1/auth', createAuthRouter(config, repo, logger, authLimiter));
   app.use('/api/v1/channels', createChannelsRouter(repo, logger));
+  app.use('/api/v1/brain', createBrainRouter(repo, logger));
+  app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, aiProvider }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/workers', createWorkersRouter(config, repo, logger));

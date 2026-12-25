@@ -25,9 +25,11 @@ import type {
 import { apiClient, ApiClientError, getApiBaseUrl, setApiBaseUrl } from './apiClient';
 import { AuthGate } from './components/AuthGate';
 import { AutomationView } from './components/AutomationView';
+import { ChannelBrainView } from './components/ChannelBrainView';
 import { ChannelsView } from './components/ChannelsView';
 import { PhaseModuleNotice } from './components/PhaseModuleNotice';
 import { ShieldView } from './components/ShieldView';
+import { SkillsManagerView } from './components/SkillsManagerView';
 import type { NavSection } from './types';
 
 const NAV_ITEMS: Array<{
@@ -38,14 +40,14 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'channels', label: 'Connected Channels', icon: Youtube },
-  { id: 'channel_brain', label: 'Channel Brain', phaseBadge: 'P3', icon: Brain },
-  { id: 'content_planner', label: 'AI Content Planner', phaseBadge: 'P3', icon: Sparkles },
+  { id: 'channel_brain', label: 'Channel Brain', icon: Brain },
+  { id: 'content_planner', label: 'AI Content Planner', phaseBadge: 'P4', icon: Sparkles },
   { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P4-6', icon: Clapperboard },
   { id: 'video_library', label: 'Video Library', phaseBadge: 'P6-7', icon: Film },
   { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar },
   { id: 'automation', label: 'Automation Control', icon: Activity },
   { id: 'analytics', label: 'Analytics', phaseBadge: 'P8', icon: BarChart3 },
-  { id: 'skills', label: 'AI Skills Manager', phaseBadge: 'P3', icon: Cpu },
+  { id: 'skills', label: 'AI Skills Manager', icon: Cpu },
   { id: 'shield', label: 'AutoTube Shield', icon: Shield },
   { id: 'settings', label: 'Settings', icon: Settings }
 ];
@@ -373,30 +375,20 @@ export function App() {
             <ShieldView shieldStatus={shieldData.shieldStatus} events={shieldData.events} />
           )}
 
-          {section === 'channel_brain' && (
-            <PhaseModuleNotice
-              title="Channel Brain & Persistent Memory"
-              phase="Phase 3"
-              status="NOT STARTED"
-              summary="Channel configuration profiles are active in Connected Channels. Persistent topic memory, semantic duplicate filtering, and provenance-tracked corrections activate in Phase 3."
-              plannedCapabilities={[
-                'Store confirmed vs AI-inferred channel memory with confidence and timestamps',
-                'Block near-duplicate topic generation against published/rejected history',
-                'Owner inspection, correction, and deletion controls'
-              ]}
-            />
+          {section === 'channel_brain' && overview && (
+            <ChannelBrainView channels={overview.channels} onRefresh={refreshDashboardData} />
           )}
 
           {section === 'content_planner' && (
             <PhaseModuleNotice
               title="AI Content Planner & Research Engine"
-              phase="Phase 3–4"
+              phase="Phase 4"
               status="NOT STARTED"
-              summary="Autonomous research, source-evidenced topic ranking, and zero-cost LLM provider routing activate in Phases 3–4."
+              summary="Autonomous multi-source research, topic generation, and AI script planning activate in Phase 4 on top of the Phase 3 Channel Brain and declarative GitHub Skills engine."
               plannedCapabilities={[
                 'Traceable primary-source URLs and retrieval timestamps (no fabricated stats)',
-                'CORTEX Fast Path vs Deep Path routing',
-                'Multi-candidate topic scoring against channel identity'
+                'CORTEX Fast Path vs Deep Path routing using verified declarative skills',
+                'Automated candidate scoring filtered by Channel Brain duplicate detection'
               ]}
             />
           )}
@@ -456,16 +448,7 @@ export function App() {
           )}
 
           {section === 'skills' && (
-            <PhaseModuleNotice
-              title="GitHub AI Skills Manager"
-              phase="Phase 3"
-              status="NOT STARTED"
-              summary="Audited candidate MIT/Apache-2.0 SKILL.md repositories are documented in SKILLS_REGISTRY.md. Automated inspection and declarative adapter execution activate in Phase 3."
-              plannedCapabilities={[
-                'Inspect source code, license, network/shell/env calls before import',
-                'Pin commit hashes and execute declarative-only prompt skills with zero secret exposure'
-              ]}
-            />
+            <SkillsManagerView channels={overview?.channels ?? []} />
           )}
 
           {section === 'settings' && (

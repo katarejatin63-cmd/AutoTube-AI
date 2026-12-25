@@ -1,26 +1,29 @@
-# TEST_REPORT.md — Executable Acceptance & Phase 2 Verification Log
+# TEST_REPORT.md — Executable Acceptance & Phase 3 Verification Log
 
 Tests are recorded **only after execution** with exact environment, command, expected outcome, observed output, and limitations.
 
-## Execution Environment (2026-12-24, Phase 2 Post-Edit)
-- **Host OS:** Microsoft Windows 10 (`Win32NT 10.0.19045.0`, `x64`)
-- **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1-essentials_build-www.gyan.dev`, Electron `36.9.5`
+## Execution Environment (2026-12-25, Phase 3 Post-Edit)
+- **Host OS:** Microsoft Windows 10 (`x64`)
+- **Toolchain:** Node.js `v24.21.0`, pnpm `12.14.0`, FFmpeg `9.1`, Electron `36.9.5`
 - **Commands Executed After Final Code Edit:**
-  - `pnpm typecheck` — passed (exit `0`) across `shared`, `api`, `worker`, `desktop` + `electron`.
-  - `pnpm build` — passed (exit `0`) across all 4 packages (`dist/assets/index-CNMpAvb9.js` 277.21 kB, `build:electron` succeeded).
-  - `pnpm test` — passed (**18/18 tests**): `@autotube/shared` (3/3), `@autotube/api` (12/12: `api.test.ts` 7/7 + `youtubeOAuth.test.ts` 5/5), `@autotube/worker` (3/3).
-  - Live E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): Cloud API (`127.0.0.1:4567`, `sqlite-dev`) `200 ok`, `worker --once` `exit 0`, Windows Electron `36.9.5` `exit 0`.
-  - Frontend Bundle Secret Scan (`apps/desktop/dist`): `0` secret values; `1` UI label reference (`OWNER_BOOTSTRAP_SECRET`) instructing admin where to read the provisioning token.
+  - `pnpm typecheck` — passed (exit `0`) across `@autotube/shared`, `@autotube/api`, `@autotube/worker`, `@autotube/desktop` + `electron/tsconfig.json`.
+  - `pnpm build` — passed (exit `0`) across all 4 packages (`dist/assets/index-BBf3sGVy.js` 315.31 kB, `build:electron` succeeded).
+  - `pnpm test` — passed (**24/24 tests**, exit `0`):
+    - `@autotube/shared` (`src/shared.test.ts`): **3/3 passed**.
+    - `@autotube/api`: **18/18 passed** (`src/youtubeOAuth.test.ts` 5/5 + `src/phase3BrainSkills.test.ts` 6/6 + `src/api.test.ts` 7/7).
+    - `@autotube/worker` (`src/worker.test.ts`): **3/3 passed**.
+  - Live Electron & Worker E2E Smoke (`node ".../scratch/e2e-smoke.cjs"`): Cloud API (`127.0.0.1:4567`, `sqlite-dev`) `200 ok`, `packages/worker/dist/index.js --once` `WORKER_EXIT: 0`, Windows Electron `36.9.5` `ELECTRON_EXIT: 0` (`hasBridge: true`, `rootLength: 35`).
+  - Frontend Bundle Secret Scan (`apps/desktop/dist/assets/index-BBf3sGVy.js`): `0` real secret values (`AIza`, `ghp_`, `github_pat_`, etc. absent); only UI label strings (`GOOGLE_CLIENT_SECRET`, `OWNER_BOOTSTRAP_SECRET`) explaining backend env config.
 
-## Phase 2 Test Matrix (Mocked Google OAuth vs Live Authorization)
+## Phase 3 Acceptance & Security Test Matrix
 
-| Test / Requirement | Provider Mode | Status | Observed Evidence & Limitations |
+| Test / Requirement | Mode | Status | Observed Evidence & Limitations |
 |---|---|---|---|
-| Controlled Provisioning Bootstrap (`X-Bootstrap-Token` + concurrency) | Real local API + DB | PASSED | Request without `X-Bootstrap-Token` rejected (`403 UNAUTHORIZED_BOOTSTRAP`); 5 simultaneous authorized calls yielded `1x 201` and `4x 409`. |
-| Unconfigured Google OAuth Honesty | Real local API | PASSED | `GET /api/v1/youtube/oauth/config-status` returned `configured: false`; `/oauth/start` returned `503 OAUTH_NOT_CONFIGURED`. |
-| Full OAuth Flow, Authoritative Channel ID, Encryption & State Replay | Mocked Google OAuth (`fetchImpl`) | PASSED (Mocked) | Exchanged code for tokens, validated `youtube.readonly`, verified `UC_AUTHORITATIVE_9988`, saved AES-256-GCM encrypted vault, incremented quota `+1`, rejected replayed callback (`400`), redacted all secrets/codes from logs and responses. |
-| Invalid State, Missing Code, `access_denied`, Invalid Client, Missing Scope, Missing Refresh Token | Mocked Google OAuth (`fetchImpl`) | PASSED (Mocked) | Verified `INVALID_OAUTH_STATE` (`400`), `MISSING_AUTHORIZATION_CODE` (`400`), `PERMISSION_DENIED` (`403`), `TOKEN_EXCHANGE_FAILED` (`502` -> `ERROR`), scope rejection with revocation (`403`), and missing refresh token (`400` -> `REAUTHORIZATION_REQUIRED`). |
-| Expired Token Refresh, Revoked `invalid_grant`, Unauthorized Disconnect & Revocation | Mocked Google OAuth (`fetchImpl`) | PASSED (Mocked) | Auto-refreshed expiring access token during `/verify`; `invalid_grant` moved channel to `REAUTHORIZATION_REQUIRED` (`revoked`); unauth disconnect returned `401`; authorized disconnect called `/revoke`, wiped vault/channel ID, paused automation, set `DISCONNECTED`. |
-| DB Outage During Token Persistence | Mocked Google + Fault-Injected Repo | PASSED (Simulated Failure) | Callback returned `503`; channel never falsely transitioned to `CONNECTED`. |
-| AT-04 & AT-31: Live Google OAuth Account Connection & Disconnection | Live Google OAuth | `REQUIRES AUTHORIZATION` | Not executed against live Google endpoints because `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` are not configured in workspace environment. |
-| Phase 1 & 1.1 Regression Suite (`api.test.ts`, `shared.test.ts`, `worker.test.ts`) | Real local runtime + FFmpeg 9.1 | PASSED (13/13) | Preserved 100% pass rate across production DB safety, leases/retries, storage adapters, and real FFmpeg/FFprobe synthetic MP4 rendering. |
+| Channel Brain profile CRUD, branding & `profileSource` anti-spoofing | Real local API + SQLite | PASSED | Verified `mainTopics`, `storytellingStructure`, `branding` updates and server enforcement preventing `verified_youtube` spoofing when OAuth is unconnected. |
+| Persistent Channel Memory CRUD, provenance filters & immutable corrections | Real local API + SQLite | PASSED | Verified unauthenticated rejection (`401`), category/status filtering, owner correction preserving `correctionHistory[]`, and deletion. |
+| Topic normalization (English & Hindi `\p{M}` marks), duplicate blocking & owner overrides | Real local runtime | PASSED | Preserved Devanagari combining marks (`ब्लैक` in normalized Hindi string), blocked near-duplicates (`409 DUPLICATE_TOPIC_DETECTED`), flagged avoided topics, required override reason (`400` if too short), and logged `TOPIC_DUPLICATE_OVERRIDDEN` audit event. |
+| GitHub URL validation, SSRF redirect protection & archive path traversal blocking | Mocked GitHub `fetchImpl` | PASSED (Mocked) | Blocked `gitlab.com` & `http://127.0.0.1` (`400`), blocked `302` redirect to `169.254.169.254` (`403 SSRF_BLOCKED`), and rejected `../secrets/env` path (`400 UNSAFE_ARCHIVE_PATH`). |
+| Malicious code/prompt-override, missing license, executable deps, commit pinning & cross-repo collision | Mocked GitHub `fetchImpl` | PASSED (Mocked) | Classified shell/env/postinstall/prompt-override as `rejected_malicious`, absent SPDX/LICENSE as `missing_license`, parsed `requirements.txt` PEP 508 deps + `.py` as `disabled_executable_unsupported`, rejected `403 SKILL_ACTIVATION_BLOCKED` for all 3, verified YAML multi-line permissions (`read_channel_metadata`, `topic_similarity`), enforced `409 PINNED_COMMIT_CONFLICT`, verified explicit `COMMIT_B` upgrade in `changeHistory[]`, and blocked cross-repo `skillName` hijacking (`409 SKILL_NAME_CONFLICT`). |
+| AI provider unconfigured honesty, secret isolation & DB restart persistence | Real local SQLite file + Fixture Adapter | PASSED | `NullFreeAiProvider` returned `503 AI_PROVIDER_NOT_CONFIGURED`; `DeterministicFixtureAiProvider` returned `[FIXTURE OUTPUT - NOT LIVE AI]` with only `1` confirmed memory (`confirmedMemoryCount: 1`), zero leaked API/worker secrets, and full SQLite file persistence across DB close/reopen. |
+| Live GitHub repository fetch & Live Gemini Free Tier inference | Live network providers | NOT RUN / REQUIRES AUTHORIZATION | Offline test harness verified protocol logic via deterministic `SkillFetchLike` and `NullFreeAiProvider`/`DeterministicFixtureAiProvider`. Live `GEMINI_API_KEY` inference and live PostgreSQL (`DATABASE_URL`) remain unprovisioned locally. |
+| Regression Suite (Phases 0, 1, 1.1, 2) | Real local runtime + FFmpeg 9.1 + Mocks | PASSED (18/18 prior tests) | All 3 shared tests, 7 Phase 1/1.1 API tests, 5 mocked Google OAuth tests, and 3 FFmpeg/worker tests continue passing without regression. |

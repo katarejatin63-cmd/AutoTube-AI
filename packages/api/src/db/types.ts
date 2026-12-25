@@ -1,20 +1,36 @@
 import type {
   ChannelConfigInput,
   ChannelConfigUpdate,
+  ChannelMemoryRecord,
   ChannelRecord,
   ConnectionStatus,
+  CreateChannelMemorySchema,
   CreateTaskInput,
   DashboardOverviewResponse,
+  MemoryCategory,
+  MemoryConfirmationStatus,
   RefreshTokenStatus,
   SecurityEventRecord,
+  SkillCategory,
+  SkillChangeEntry,
+  SkillDependencyRecord,
+  SkillExecutionMode,
+  SkillExecutionRecord,
+  SkillInspectionReport,
+  SkillManifestData,
+  SkillRecord,
+  SkillSecurityStatus,
   StorageAssetCategory,
   TaskEventRecord,
   TaskRecord,
   TaskState,
+  TopicIdeaRecord,
+  TopicIdeaStatus,
   UserSummary,
   WorkerHeartbeatInput,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
+import type { z } from 'zod';
 
 export interface StoredUserRecord extends UserSummary {
   passwordHash: string;
@@ -235,6 +251,74 @@ export interface StorageRepository {
     details: Record<string, unknown>;
   }): Promise<void>;
   listSecurityEvents(limit?: number): Promise<SecurityEventRecord[]>;
+
+  createChannelMemory(
+    channelId: string,
+    input: z.output<typeof CreateChannelMemorySchema>
+  ): Promise<ChannelMemoryRecord>;
+  listChannelMemory(
+    channelId: string,
+    filters?: { category?: MemoryCategory; confirmationStatus?: MemoryConfirmationStatus }
+  ): Promise<ChannelMemoryRecord[]>;
+  getChannelMemoryById(channelId: string, memoryId: string): Promise<ChannelMemoryRecord | null>;
+  correctChannelMemory(
+    channelId: string,
+    memoryId: string,
+    input: {
+      content?: Record<string, unknown>;
+      confirmationStatus?: MemoryConfirmationStatus;
+      confidence?: number;
+      reason: string;
+    }
+  ): Promise<ChannelMemoryRecord | null>;
+  deleteChannelMemory(channelId: string, memoryId: string): Promise<boolean>;
+
+  createTopicIdea(input: {
+    channelId: string;
+    topic: string;
+    normalizedTopic: string;
+    status: TopicIdeaStatus;
+    notes: string | null;
+    duplicateOverride: boolean;
+    overrideReason: string | null;
+    relevanceScore?: number;
+  }): Promise<TopicIdeaRecord>;
+  listTopicIdeas(channelId: string, statusFilter?: TopicIdeaStatus): Promise<TopicIdeaRecord[]>;
+  deleteTopicIdea(channelId: string, ideaId: string): Promise<boolean>;
+
+  upsertSkill(input: {
+    skillName: string;
+    description: string;
+    repositoryUrl: string;
+    pinnedCommit: string;
+    version: string;
+    license: string;
+    licenseVerified: boolean;
+    category: SkillCategory;
+    executionMode: SkillExecutionMode;
+    manifest: SkillManifestData;
+    requiredPermissions: string[];
+    dependencies: SkillDependencyRecord[];
+    inspectionReport: SkillInspectionReport;
+    securityStatus: SkillSecurityStatus;
+    active: boolean;
+    lastVerifiedAt: string;
+    changeEntry: SkillChangeEntry;
+  }): Promise<SkillRecord>;
+  listSkills(): Promise<SkillRecord[]>;
+  getSkillById(skillId: string): Promise<SkillRecord | null>;
+  setSkillActive(skillId: string, active: boolean, reason: string): Promise<SkillRecord | null>;
+  deleteSkill(skillId: string): Promise<boolean>;
+  recordSkillExecution(input: {
+    skillId: string;
+    channelId: string | null;
+    providerId: string;
+    status: SkillExecutionRecord['status'];
+    inputPayload: Record<string, unknown>;
+    outputPayload: Record<string, unknown>;
+    errorMessage?: string | null;
+  }): Promise<SkillExecutionRecord>;
+  listSkillExecutions(skillId?: string, limit?: number): Promise<SkillExecutionRecord[]>;
 
   getTaskEvents(taskId: string): Promise<TaskEventRecord[]>;
   getOverviewForUser(userId: string): Promise<DashboardOverviewResponse>;

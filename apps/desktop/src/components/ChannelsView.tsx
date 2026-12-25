@@ -22,7 +22,8 @@ const DEFAULT_FORM: ChannelConfigInput = {
   channelName: '',
   channelUrl: '',
   niche: 'Science and Physics',
-  subtopics: ['Astrophysics', 'Quantum Mechanics'],
+  mainTopics: ['Astrophysics', 'Modern Physics'],
+  subtopics: ['Quantum Mechanics', 'Cosmology'],
   targetAudience: 'Students',
   audienceLevel: 'students',
   language: 'Hindi',
@@ -30,14 +31,33 @@ const DEFAULT_FORM: ChannelConfigInput = {
   videoFormats: ['16:9'],
   preferredDurationSec: 480,
   narrationStyle: 'Engaging explanatory documentary',
+  storytellingStructure: 'Hook -> Curiosity Gap -> Core Concept -> Real Example -> Takeaways',
   voicePreference: 'Natural Hindi narration',
   visualStyle: 'Cinematic scientific illustrations',
+  branding: {
+    tagline: '',
+    colorPalette: 'Dark slate with blue & violet accents',
+    watermarkText: ''
+  },
   publishingFrequency: '3 videos per week',
   preferredTimes: ['18:00 IST'],
   contentRestrictions: ['No unverified claims', 'No copyrighted video clips'],
   topicsToAvoid: [],
-  publishingMode: 'approval'
+  publishingMode: 'approval',
+  profileSource: 'manual_profile'
 };
+
+function profileSourceLabel(source: ChannelRecord['profileSource']): string {
+  switch (source) {
+    case 'verified_youtube':
+      return 'Verified Live YouTube Channel';
+    case 'dev_fixture':
+      return 'Development Fixture';
+    case 'manual_profile':
+    default:
+      return 'Manually Configured Profile';
+  }
+}
 
 function parseCsv(value: string): string[] {
   return value
@@ -117,6 +137,7 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
       channelName: ch.channelName,
       channelUrl: ch.channelUrl ?? '',
       niche: ch.niche,
+      mainTopics: ch.mainTopics,
       subtopics: ch.subtopics,
       targetAudience: ch.targetAudience,
       audienceLevel: ch.audienceLevel as ChannelConfigInput['audienceLevel'],
@@ -125,13 +146,16 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
       videoFormats: ch.videoFormats,
       preferredDurationSec: ch.preferredDurationSec,
       narrationStyle: ch.narrationStyle,
+      storytellingStructure: ch.storytellingStructure,
       voicePreference: ch.voicePreference,
       visualStyle: ch.visualStyle,
+      branding: ch.branding,
       publishingFrequency: ch.publishingFrequency,
       preferredTimes: ch.preferredTimes,
       contentRestrictions: ch.contentRestrictions,
       topicsToAvoid: ch.topicsToAvoid,
-      publishingMode: ch.publishingMode
+      publishingMode: ch.publishingMode,
+      profileSource: ch.profileSource
     });
     setSubtopicsText(ch.subtopics.join(', '));
     setRestrictionsText(ch.contentRestrictions.join(', '));
@@ -334,6 +358,19 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                         <div style={{ fontWeight: 600 }}>{ch.channelName}</div>
                         <div className="muted" style={{ fontSize: 12 }}>
                           {ch.niche} • {ch.language} • {ch.videoFormats.join(', ')}
+                        </div>
+                        <div style={{ marginTop: 4 }}>
+                          <span
+                            className={`badge ${
+                              ch.profileSource === 'verified_youtube'
+                                ? 'ok'
+                                : ch.profileSource === 'dev_fixture'
+                                ? 'warn'
+                                : 'accent'
+                            }`}
+                          >
+                            {profileSourceLabel(ch.profileSource)}
+                          </span>
                         </div>
                       </td>
                       <td>

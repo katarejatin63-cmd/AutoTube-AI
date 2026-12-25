@@ -8,29 +8,50 @@ import {
   redactString,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
+  type ChannelMemoryRecord,
   type ChannelRecord,
   type ConnectionStatus,
+  type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type MemoryCategory,
+  type MemoryConfirmationStatus,
   type RefreshTokenStatus,
   type SecurityEventRecord,
+  type SkillCategory,
+  type SkillChangeEntry,
+  type SkillDependencyRecord,
+  type SkillExecutionMode,
+  type SkillExecutionRecord,
+  type SkillInspectionReport,
+  type SkillManifestData,
+  type SkillRecord,
+  type SkillSecurityStatus,
   type StorageAssetCategory,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
+  type TopicIdeaRecord,
+  type TopicIdeaStatus,
   type UserSummary,
   type WorkerHeartbeatInput,
   type WorkerHeartbeatRecord
 } from '@autotube/shared';
+import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  mapChannelMemoryRow,
   mapChannelRow,
   mapSecurityEventRow,
+  mapSkillExecutionRow,
+  mapSkillRow,
   mapStorageObjectRow,
   mapTaskEventRow,
   mapTaskRow,
+  mapTopicIdeaRow,
   mapUserSummary,
   mapWorkerRow,
+  mergeChannelConfigInput,
   parseJsonColumn,
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
@@ -82,6 +103,7 @@ CREATE TABLE IF NOT EXISTS youtube_channels (
   language TEXT NOT NULL DEFAULT 'English',
   configuration_json TEXT NOT NULL DEFAULT '{}',
   connection_status TEXT NOT NULL DEFAULT 'DISCONNECTED',
+  profile_source TEXT NOT NULL DEFAULT 'manual_profile',
   oauth_tokens_encrypted TEXT,
   oauth_provider TEXT NOT NULL DEFAULT 'google',
   verified_channel_title TEXT,
@@ -211,6 +233,72 @@ CREATE TABLE IF NOT EXISTS security_events (
   details_json TEXT NOT NULL DEFAULT '{}',
   timestamp TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS channel_memory (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  memory_type TEXT NOT NULL,
+  content_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0.5,
+  confirmation_status TEXT NOT NULL DEFAULT 'unverified',
+  related_project_id TEXT,
+  related_video_id TEXT,
+  correction_history_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS content_ideas (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  topic TEXT NOT NULL,
+  normalized_topic TEXT,
+  research_json TEXT NOT NULL DEFAULT '{}',
+  relevance_score REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'candidate',
+  duplicate_override INTEGER NOT NULL DEFAULT 0,
+  override_reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_skills (
+  id TEXT PRIMARY KEY,
+  skill_name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL,
+  repository_url TEXT NOT NULL,
+  commit_hash TEXT NOT NULL,
+  version TEXT NOT NULL,
+  license TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'research',
+  execution_mode TEXT NOT NULL DEFAULT 'disabled_executable',
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  dependencies_json TEXT NOT NULL DEFAULT '[]',
+  inspection_report_json TEXT NOT NULL DEFAULT '{}',
+  input_schema_json TEXT NOT NULL DEFAULT '{}',
+  output_schema_json TEXT NOT NULL DEFAULT '{}',
+  security_status TEXT NOT NULL DEFAULT 'unverified',
+  verification_status TEXT NOT NULL DEFAULT 'NOT STARTED',
+  active INTEGER NOT NULL DEFAULT 0,
+  last_verified_at TEXT,
+  change_history_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skill_executions (
+  id TEXT PRIMARY KEY,
+  skill_id TEXT NOT NULL REFERENCES ai_skills(id) ON DELETE CASCADE,
+  channel_id TEXT REFERENCES youtube_channels(id) ON DELETE SET NULL,
+  provider_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  input_json TEXT NOT NULL DEFAULT '{}',
+  output_json TEXT NOT NULL DEFAULT '{}',
+  error_message TEXT,
+  executed_at TEXT NOT NULL
+);
 `;
 
 export class SqliteDevRepository implements StorageRepository {
@@ -264,7 +352,8 @@ export class SqliteDevRepository implements StorageRepository {
       ['refresh_token_status', `TEXT NOT NULL DEFAULT 'missing'`],
       ['last_verified_at', `TEXT`],
       ['revoked_at', `TEXT`],
-      ['oauth_error_message', `TEXT`]
+      ['oauth_error_message', `TEXT`],
+      ['profile_source', `TEXT NOT NULL DEFAULT 'manual_profile'`]
     ];
     for (const [col, def] of channelMigrations) {
       if (!existingChCols.has(col)) {
@@ -448,8 +537,8 @@ export class SqliteDevRepository implements StorageRepository {
     try {
       db.prepare(
         `INSERT INTO youtube_channels
-         (id, user_id, channel_name, channel_url, niche, language, configuration_json, connection_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'DISCONNECTED', ?, ?)`
+         (id, user_id, channel_name, channel_url, niche, language, configuration_json, connection_status, profile_source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'DISCONNECTED', ?, ?, ?)`
       ).run(
         channelUuid,
         userId,
@@ -458,6 +547,7 @@ export class SqliteDevRepository implements StorageRepository {
         input.niche,
         input.language,
         JSON.stringify(payload),
+        input.profileSource === 'dev_fixture' ? 'dev_fixture' : 'manual_profile',
         now,
         now
       );
@@ -478,33 +568,14 @@ export class SqliteDevRepository implements StorageRepository {
   async updateChannel(userId: string, channelId: string, input: ChannelConfigUpdate): Promise<ChannelRecord | null> {
     const existing = await this.getChannelById(userId, channelId);
     if (!existing) return null;
-    const merged: ChannelConfigInput = {
-      channelName: input.channelName ?? existing.channelName,
-      channelUrl: input.channelUrl !== undefined ? input.channelUrl : existing.channelUrl ?? '',
-      niche: input.niche ?? existing.niche,
-      subtopics: input.subtopics ?? existing.subtopics,
-      targetAudience: input.targetAudience ?? existing.targetAudience,
-      audienceLevel: (input.audienceLevel ?? existing.audienceLevel) as ChannelConfigInput['audienceLevel'],
-      language: input.language ?? existing.language,
-      secondaryLanguages: input.secondaryLanguages ?? existing.secondaryLanguages,
-      videoFormats: input.videoFormats ?? existing.videoFormats,
-      preferredDurationSec: input.preferredDurationSec ?? existing.preferredDurationSec,
-      narrationStyle: input.narrationStyle ?? existing.narrationStyle,
-      voicePreference: input.voicePreference ?? existing.voicePreference,
-      visualStyle: input.visualStyle ?? existing.visualStyle,
-      publishingFrequency: input.publishingFrequency ?? existing.publishingFrequency,
-      preferredTimes: input.preferredTimes ?? existing.preferredTimes,
-      contentRestrictions: input.contentRestrictions ?? existing.contentRestrictions,
-      topicsToAvoid: input.topicsToAvoid ?? existing.topicsToAvoid,
-      publishingMode: input.publishingMode ?? existing.publishingMode
-    };
+    const merged = mergeChannelConfigInput(existing, input);
     const now = new Date().toISOString();
     const db = this.getDb();
     db.exec('BEGIN');
     try {
       db.prepare(
         `UPDATE youtube_channels
-         SET channel_name = ?, channel_url = ?, niche = ?, language = ?, configuration_json = ?, updated_at = ?
+         SET channel_name = ?, channel_url = ?, niche = ?, language = ?, configuration_json = ?, profile_source = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`
       ).run(
         merged.channelName,
@@ -512,6 +583,7 @@ export class SqliteDevRepository implements StorageRepository {
         merged.niche,
         merged.language,
         JSON.stringify(buildChannelConfigPayload(merged)),
+        merged.profileSource,
         now,
         channelId,
         userId
@@ -653,6 +725,7 @@ export class SqliteDevRepository implements StorageRepository {
              refresh_token_status = ?,
              last_verified_at = ?,
              connection_status = 'CONNECTED',
+             profile_source = 'verified_youtube',
              revoked_at = NULL,
              oauth_error_message = NULL,
              updated_at = ?
@@ -748,6 +821,7 @@ export class SqliteDevRepository implements StorageRepository {
              access_token_expires_at = NULL,
              refresh_token_status = 'missing',
              connection_status = 'DISCONNECTED',
+             profile_source = 'manual_profile',
              revoked_at = ?,
              oauth_error_message = NULL,
              updated_at = ?
@@ -1340,6 +1414,370 @@ export class SqliteDevRepository implements StorageRepository {
       .prepare(`SELECT * FROM security_events ORDER BY timestamp DESC LIMIT ?`)
       .all(safeLimit) as Record<string, unknown>[];
     return rows.map(mapSecurityEventRow);
+  }
+
+  async createChannelMemory(
+    channelId: string,
+    input: z.output<typeof CreateChannelMemorySchema>
+  ): Promise<ChannelMemoryRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO channel_memory
+         (id, channel_id, memory_type, content_json, source, confidence, confirmation_status, related_project_id, related_video_id, correction_history_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+      )
+      .run(
+        id,
+        channelId,
+        input.category,
+        JSON.stringify(redactSensitiveData(input.content)),
+        input.source,
+        input.confidence,
+        input.confirmationStatus,
+        input.relatedProjectId ?? null,
+        input.relatedVideoId ?? null,
+        now,
+        now
+      );
+    const created = await this.getChannelMemoryById(channelId, id);
+    if (!created) throw new Error('Failed to load created channel memory');
+    return created;
+  }
+
+  async listChannelMemory(
+    channelId: string,
+    filters?: { category?: MemoryCategory; confirmationStatus?: MemoryConfirmationStatus }
+  ): Promise<ChannelMemoryRecord[]> {
+    const conditions = ['channel_id = ?'];
+    const params: Array<string> = [channelId];
+    if (filters?.category) {
+      conditions.push('memory_type = ?');
+      params.push(filters.category);
+    }
+    if (filters?.confirmationStatus) {
+      conditions.push('confirmation_status = ?');
+      params.push(filters.confirmationStatus);
+    }
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM channel_memory WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC LIMIT 200`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapChannelMemoryRow);
+  }
+
+  async getChannelMemoryById(channelId: string, memoryId: string): Promise<ChannelMemoryRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM channel_memory WHERE id = ? AND channel_id = ?`)
+      .get(memoryId, channelId) as Record<string, unknown> | undefined;
+    return row ? mapChannelMemoryRow(row) : null;
+  }
+
+  async correctChannelMemory(
+    channelId: string,
+    memoryId: string,
+    input: {
+      content?: Record<string, unknown>;
+      confirmationStatus?: MemoryConfirmationStatus;
+      confidence?: number;
+      reason: string;
+    }
+  ): Promise<ChannelMemoryRecord | null> {
+    const db = this.getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db
+        .prepare(`SELECT * FROM channel_memory WHERE id = ? AND channel_id = ?`)
+        .get(memoryId, channelId) as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('ROLLBACK');
+        return null;
+      }
+      const existing = mapChannelMemoryRow(row);
+      const now = new Date().toISOString();
+      const nextHistory = [
+        ...existing.correctionHistory,
+        {
+          correctedAt: now,
+          previousContent: existing.content,
+          previousConfirmationStatus: existing.confirmationStatus,
+          reason: input.reason
+        }
+      ];
+      const nextContent = input.content
+        ? (redactSensitiveData(input.content) as Record<string, unknown>)
+        : existing.content;
+      const nextStatus = input.confirmationStatus ?? 'confirmed';
+      const nextConfidence = input.confidence ?? existing.confidence;
+
+      db.prepare(
+        `UPDATE channel_memory
+         SET content_json = ?, confirmation_status = ?, confidence = ?, correction_history_json = ?, updated_at = ?
+         WHERE id = ? AND channel_id = ?`
+      ).run(
+        JSON.stringify(nextContent),
+        nextStatus,
+        nextConfidence,
+        JSON.stringify(nextHistory),
+        now,
+        memoryId,
+        channelId
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getChannelMemoryById(channelId, memoryId);
+  }
+
+  async deleteChannelMemory(channelId: string, memoryId: string): Promise<boolean> {
+    const res = this.getDb()
+      .prepare(`DELETE FROM channel_memory WHERE id = ? AND channel_id = ?`)
+      .run(memoryId, channelId);
+    return Number(res.changes) > 0;
+  }
+
+  async createTopicIdea(input: {
+    channelId: string;
+    topic: string;
+    normalizedTopic: string;
+    status: TopicIdeaStatus;
+    notes: string | null;
+    duplicateOverride: boolean;
+    overrideReason: string | null;
+    relevanceScore?: number;
+  }): Promise<TopicIdeaRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO content_ideas
+         (id, channel_id, topic, normalized_topic, research_json, relevance_score, status, duplicate_override, override_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.channelId,
+        input.topic,
+        input.normalizedTopic,
+        JSON.stringify({ notes: input.notes ?? undefined }),
+        input.relevanceScore ?? 0,
+        input.status,
+        input.duplicateOverride ? 1 : 0,
+        input.overrideReason,
+        now,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM content_ideas WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapTopicIdeaRow(row);
+  }
+
+  async listTopicIdeas(channelId: string, statusFilter?: TopicIdeaStatus): Promise<TopicIdeaRecord[]> {
+    const rows = (
+      statusFilter
+        ? this.getDb()
+            .prepare(`SELECT * FROM content_ideas WHERE channel_id = ? AND status = ? ORDER BY created_at DESC LIMIT 200`)
+            .all(channelId, statusFilter)
+        : this.getDb()
+            .prepare(`SELECT * FROM content_ideas WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`)
+            .all(channelId)
+    ) as Record<string, unknown>[];
+    return rows.map(mapTopicIdeaRow);
+  }
+
+  async deleteTopicIdea(channelId: string, ideaId: string): Promise<boolean> {
+    const res = this.getDb()
+      .prepare(`DELETE FROM content_ideas WHERE id = ? AND channel_id = ?`)
+      .run(ideaId, channelId);
+    return Number(res.changes) > 0;
+  }
+
+  async upsertSkill(input: {
+    skillName: string;
+    description: string;
+    repositoryUrl: string;
+    pinnedCommit: string;
+    version: string;
+    license: string;
+    licenseVerified: boolean;
+    category: SkillCategory;
+    executionMode: SkillExecutionMode;
+    manifest: SkillManifestData;
+    requiredPermissions: string[];
+    dependencies: SkillDependencyRecord[];
+    inspectionReport: SkillInspectionReport;
+    securityStatus: SkillSecurityStatus;
+    active: boolean;
+    lastVerifiedAt: string;
+    changeEntry: SkillChangeEntry;
+  }): Promise<SkillRecord> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    let targetId: string;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingRow = db
+        .prepare(`SELECT * FROM ai_skills WHERE skill_name = ?`)
+        .get(input.skillName) as Record<string, unknown> | undefined;
+      if (existingRow) {
+        targetId = String(existingRow.id);
+        const prevHistory = parseJsonColumn<SkillChangeEntry[]>(existingRow.change_history_json, []);
+        const nextHistory = [...prevHistory, input.changeEntry];
+        db.prepare(
+          `UPDATE ai_skills
+           SET description = ?, repository_url = ?, commit_hash = ?, version = ?, license = ?,
+               category = ?, execution_mode = ?, manifest_json = ?, permissions_json = ?,
+               dependencies_json = ?, inspection_report_json = ?, security_status = ?,
+               verification_status = ?, active = ?, last_verified_at = ?, change_history_json = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(
+          input.description,
+          input.repositoryUrl,
+          input.pinnedCommit,
+          input.version,
+          input.license,
+          input.category,
+          input.executionMode,
+          JSON.stringify(input.manifest),
+          JSON.stringify(input.requiredPermissions),
+          JSON.stringify(input.dependencies),
+          JSON.stringify(input.inspectionReport),
+          input.securityStatus,
+          input.securityStatus,
+          input.active ? 1 : 0,
+          input.lastVerifiedAt,
+          JSON.stringify(nextHistory),
+          now,
+          targetId
+        );
+      } else {
+        targetId = crypto.randomUUID();
+        db.prepare(
+          `INSERT INTO ai_skills
+           (id, skill_name, description, repository_url, commit_hash, version, license, category,
+            execution_mode, manifest_json, permissions_json, dependencies_json, inspection_report_json,
+            security_status, verification_status, active, last_verified_at, change_history_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          targetId,
+          input.skillName,
+          input.description,
+          input.repositoryUrl,
+          input.pinnedCommit,
+          input.version,
+          input.license,
+          input.category,
+          input.executionMode,
+          JSON.stringify(input.manifest),
+          JSON.stringify(input.requiredPermissions),
+          JSON.stringify(input.dependencies),
+          JSON.stringify(input.inspectionReport),
+          input.securityStatus,
+          input.securityStatus,
+          input.active ? 1 : 0,
+          input.lastVerifiedAt,
+          JSON.stringify([input.changeEntry]),
+          now,
+          now
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const saved = await this.getSkillById(targetId);
+    if (!saved) throw new Error('Failed to load upserted skill');
+    return saved;
+  }
+
+  async listSkills(): Promise<SkillRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM ai_skills ORDER BY updated_at DESC`)
+      .all() as Record<string, unknown>[];
+    return rows.map(mapSkillRow);
+  }
+
+  async getSkillById(skillId: string): Promise<SkillRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM ai_skills WHERE id = ?`)
+      .get(skillId) as Record<string, unknown> | undefined;
+    return row ? mapSkillRow(row) : null;
+  }
+
+  async setSkillActive(skillId: string, active: boolean, reason: string): Promise<SkillRecord | null> {
+    const existing = await this.getSkillById(skillId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const nextHistory: SkillChangeEntry[] = [
+      ...existing.changeHistory,
+      {
+        timestamp: now,
+        action: active ? 'ACTIVATED' : 'DEACTIVATED',
+        pinnedCommit: existing.pinnedCommit,
+        note: reason
+      }
+    ];
+    this.getDb()
+      .prepare(`UPDATE ai_skills SET active = ?, change_history_json = ?, updated_at = ? WHERE id = ?`)
+      .run(active ? 1 : 0, JSON.stringify(nextHistory), now, skillId);
+    return this.getSkillById(skillId);
+  }
+
+  async deleteSkill(skillId: string): Promise<boolean> {
+    const res = this.getDb().prepare(`DELETE FROM ai_skills WHERE id = ?`).run(skillId);
+    return Number(res.changes) > 0;
+  }
+
+  async recordSkillExecution(input: {
+    skillId: string;
+    channelId: string | null;
+    providerId: string;
+    status: SkillExecutionRecord['status'];
+    inputPayload: Record<string, unknown>;
+    outputPayload: Record<string, unknown>;
+    errorMessage?: string | null;
+  }): Promise<SkillExecutionRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO skill_executions
+         (id, skill_id, channel_id, provider_id, status, input_json, output_json, error_message, executed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.skillId,
+        input.channelId,
+        input.providerId,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.inputPayload)),
+        JSON.stringify(redactSensitiveData(input.outputPayload)),
+        input.errorMessage ?? null,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM skill_executions WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapSkillExecutionRow(row);
+  }
+
+  async listSkillExecutions(skillId?: string, limit = 50): Promise<SkillExecutionRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const rows = (
+      skillId
+        ? this.getDb()
+            .prepare(`SELECT * FROM skill_executions WHERE skill_id = ? ORDER BY executed_at DESC LIMIT ?`)
+            .all(skillId, safeLimit)
+        : this.getDb()
+            .prepare(`SELECT * FROM skill_executions ORDER BY executed_at DESC LIMIT ?`)
+            .all(safeLimit)
+    ) as Record<string, unknown>[];
+    return rows.map(mapSkillExecutionRow);
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

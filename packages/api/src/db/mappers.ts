@@ -1,14 +1,31 @@
 import type {
+  ChannelBranding,
   ChannelConfigInput,
+  ChannelMemoryRecord,
   ChannelRecord,
   ConnectionStatus,
+  MemoryCategory,
+  MemoryConfirmationStatus,
+  MemoryCorrectionEntry,
+  ProfileSource,
   PublishingMode,
   RefreshTokenStatus,
   SecurityEventRecord,
+  SkillCategory,
+  SkillChangeEntry,
+  SkillDependencyRecord,
+  SkillExecutionMode,
+  SkillExecutionRecord,
+  SkillInspectionReport,
+  SkillManifestData,
+  SkillRecord,
+  SkillSecurityStatus,
   StorageAssetCategory,
   TaskEventRecord,
   TaskRecord,
   TaskState,
+  TopicIdeaRecord,
+  TopicIdeaStatus,
   UserSummary,
   VideoFormat,
   WorkerHeartbeatRecord
@@ -37,6 +54,7 @@ export function toIsoString(value: unknown): string {
 }
 
 export interface ChannelStoredConfig {
+  mainTopics: string[];
   subtopics: string[];
   targetAudience: string;
   audienceLevel: string;
@@ -44,8 +62,10 @@ export interface ChannelStoredConfig {
   videoFormats: VideoFormat[];
   preferredDurationSec: number;
   narrationStyle: string;
+  storytellingStructure: string;
   voicePreference: string;
   visualStyle: string;
+  branding: ChannelBranding;
   publishingFrequency: string;
   preferredTimes: string[];
   contentRestrictions: string[];
@@ -54,6 +74,7 @@ export interface ChannelStoredConfig {
 
 export function buildChannelConfigPayload(input: ChannelConfigInput): ChannelStoredConfig {
   return {
+    mainTopics: input.mainTopics,
     subtopics: input.subtopics,
     targetAudience: input.targetAudience,
     audienceLevel: input.audienceLevel,
@@ -61,12 +82,51 @@ export function buildChannelConfigPayload(input: ChannelConfigInput): ChannelSto
     videoFormats: input.videoFormats,
     preferredDurationSec: input.preferredDurationSec,
     narrationStyle: input.narrationStyle,
+    storytellingStructure: input.storytellingStructure,
     voicePreference: input.voicePreference,
     visualStyle: input.visualStyle,
+    branding: input.branding,
     publishingFrequency: input.publishingFrequency,
     preferredTimes: input.preferredTimes,
     contentRestrictions: input.contentRestrictions,
     topicsToAvoid: input.topicsToAvoid
+  };
+}
+
+export function mergeChannelConfigInput(
+  existing: ChannelRecord,
+  input: Partial<ChannelConfigInput>
+): ChannelConfigInput {
+  return {
+    channelName: input.channelName ?? existing.channelName,
+    channelUrl: input.channelUrl !== undefined ? input.channelUrl : existing.channelUrl ?? '',
+    niche: input.niche ?? existing.niche,
+    mainTopics: input.mainTopics ?? existing.mainTopics,
+    subtopics: input.subtopics ?? existing.subtopics,
+    targetAudience: input.targetAudience ?? existing.targetAudience,
+    audienceLevel: (input.audienceLevel ?? existing.audienceLevel) as ChannelConfigInput['audienceLevel'],
+    language: input.language ?? existing.language,
+    secondaryLanguages: input.secondaryLanguages ?? existing.secondaryLanguages,
+    videoFormats: input.videoFormats ?? existing.videoFormats,
+    preferredDurationSec: input.preferredDurationSec ?? existing.preferredDurationSec,
+    narrationStyle: input.narrationStyle ?? existing.narrationStyle,
+    storytellingStructure: input.storytellingStructure ?? existing.storytellingStructure,
+    voicePreference: input.voicePreference ?? existing.voicePreference,
+    visualStyle: input.visualStyle ?? existing.visualStyle,
+    branding: input.branding ?? existing.branding,
+    publishingFrequency: input.publishingFrequency ?? existing.publishingFrequency,
+    preferredTimes: input.preferredTimes ?? existing.preferredTimes,
+    contentRestrictions: input.contentRestrictions ?? existing.contentRestrictions,
+    topicsToAvoid: input.topicsToAvoid ?? existing.topicsToAvoid,
+    publishingMode: input.publishingMode ?? existing.publishingMode,
+    profileSource:
+      existing.connectionStatus === 'CONNECTED'
+        ? 'verified_youtube'
+        : input.profileSource === 'dev_fixture'
+        ? 'dev_fixture'
+        : input.profileSource === 'manual_profile'
+        ? 'manual_profile'
+        : existing.profileSource
   };
 }
 
@@ -107,6 +167,15 @@ function normalizeConnectionStatus(raw: unknown): ConnectionStatus {
 
 export function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
   const cfg = parseJsonColumn<Partial<ChannelStoredConfig>>(row.configuration_json, {});
+  const connectionStatus = normalizeConnectionStatus(row.connection_status);
+  const rawProfileSource = (row.profile_source as ProfileSource | undefined) ?? 'manual_profile';
+  const profileSource: ProfileSource =
+    connectionStatus === 'CONNECTED' && row.channel_id
+      ? 'verified_youtube'
+      : rawProfileSource === 'verified_youtube'
+      ? 'manual_profile'
+      : rawProfileSource;
+
   return {
     id: String(row.id),
     userId: String(row.user_id),
@@ -114,6 +183,7 @@ export function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
     channelName: String(row.channel_name),
     channelUrl: row.channel_url ? String(row.channel_url) : null,
     niche: String(row.niche),
+    mainTopics: Array.isArray(cfg.mainTopics) ? cfg.mainTopics : [],
     subtopics: Array.isArray(cfg.subtopics) ? cfg.subtopics : [],
     targetAudience: cfg.targetAudience ?? 'General viewers',
     audienceLevel: cfg.audienceLevel ?? 'general',
@@ -122,13 +192,21 @@ export function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
     videoFormats: Array.isArray(cfg.videoFormats) && cfg.videoFormats.length > 0 ? cfg.videoFormats : ['16:9'],
     preferredDurationSec: typeof cfg.preferredDurationSec === 'number' ? cfg.preferredDurationSec : 480,
     narrationStyle: cfg.narrationStyle ?? 'Clear educational documentary',
+    storytellingStructure:
+      cfg.storytellingStructure ?? 'Hook -> Curiosity Gap -> Core Concept -> Real Example -> Takeaways',
     voicePreference: cfg.voicePreference ?? 'Natural neutral voice',
     visualStyle: cfg.visualStyle ?? 'Cinematic illustrations and clean diagrams',
+    branding: {
+      tagline: cfg.branding?.tagline ?? '',
+      colorPalette: cfg.branding?.colorPalette ?? 'Dark slate with blue & violet accents',
+      watermarkText: cfg.branding?.watermarkText ?? ''
+    },
     publishingFrequency: cfg.publishingFrequency ?? '3 videos per week',
     preferredTimes: Array.isArray(cfg.preferredTimes) ? cfg.preferredTimes : ['18:00 IST'],
     contentRestrictions: Array.isArray(cfg.contentRestrictions) ? cfg.contentRestrictions : [],
     topicsToAvoid: Array.isArray(cfg.topicsToAvoid) ? cfg.topicsToAvoid : [],
-    connectionStatus: normalizeConnectionStatus(row.connection_status),
+    profileSource,
+    connectionStatus,
     verifiedChannelTitle: row.verified_channel_title ? String(row.verified_channel_title) : null,
     verifiedChannelHandle: row.verified_channel_handle ? String(row.verified_channel_handle) : null,
     verifiedChannelThumbnailUrl: row.verified_channel_thumbnail_url
@@ -235,6 +313,98 @@ export function mapStorageObjectRow(row: Record<string, unknown>): StorageObject
   };
 }
 
+export function mapChannelMemoryRow(row: Record<string, unknown>): ChannelMemoryRecord {
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    category: row.memory_type as MemoryCategory,
+    content: parseJsonColumn<Record<string, unknown>>(row.content_json, {}),
+    source: String(row.source),
+    confidence: Number(row.confidence ?? 0.5),
+    confirmationStatus: (row.confirmation_status as MemoryConfirmationStatus) ?? 'unverified',
+    relatedProjectId: row.related_project_id ? String(row.related_project_id) : null,
+    relatedVideoId: row.related_video_id ? String(row.related_video_id) : null,
+    correctionHistory: parseJsonColumn<MemoryCorrectionEntry[]>(row.correction_history_json, []),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapTopicIdeaRow(row: Record<string, unknown>): TopicIdeaRecord {
+  const research = parseJsonColumn<{ notes?: string }>(row.research_json, {});
+  return {
+    id: String(row.id),
+    channelId: String(row.channel_id),
+    topic: String(row.topic),
+    normalizedTopic: row.normalized_topic ? String(row.normalized_topic) : String(row.topic).toLowerCase(),
+    status: (row.status as TopicIdeaStatus) ?? 'candidate',
+    notes: typeof research.notes === 'string' ? research.notes : null,
+    duplicateOverride: Boolean(row.duplicate_override),
+    overrideReason: row.override_reason ? String(row.override_reason) : null,
+    relevanceScore: Number(row.relevance_score ?? 0),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapSkillRow(row: Record<string, unknown>): SkillRecord {
+  const manifest = parseJsonColumn<SkillManifestData>(row.manifest_json, {
+    format: 'SKILL.md',
+    skillPath: 'SKILL.md',
+    instructions: '',
+    declaredTools: [],
+    rawFrontmatter: {}
+  });
+  const inspectionReport = parseJsonColumn<SkillInspectionReport>(row.inspection_report_json, {
+    inspectedFilesCount: 0,
+    inspectedBytes: 0,
+    hasExecutableCode: false,
+    hasShellCommands: false,
+    hasNetworkAccess: false,
+    hasFileSystemAccess: false,
+    hasEnvAccess: false,
+    hasInstallScripts: false,
+    hasPromptOverrideRisk: false,
+    findings: []
+  });
+  const license = String(row.license ?? 'MISSING');
+  return {
+    id: String(row.id),
+    skillName: String(row.skill_name),
+    description: String(row.description),
+    repositoryUrl: String(row.repository_url),
+    pinnedCommit: String(row.commit_hash),
+    version: String(row.version),
+    license,
+    licenseVerified: license !== 'MISSING' && license !== 'UNKNOWN' && license !== 'NOASSERTION',
+    category: (row.category as SkillCategory) ?? 'research',
+    executionMode: (row.execution_mode as SkillExecutionMode) ?? 'disabled_executable',
+    manifest,
+    requiredPermissions: parseJsonColumn<string[]>(row.permissions_json, []),
+    dependencies: parseJsonColumn<SkillDependencyRecord[]>(row.dependencies_json, []),
+    inspectionReport,
+    securityStatus: (row.security_status as SkillSecurityStatus) ?? 'unverified',
+    active: Boolean(row.active),
+    installedAt: toIsoString(row.created_at),
+    lastVerifiedAt: row.last_verified_at ? toIsoString(row.last_verified_at) : toIsoString(row.updated_at),
+    changeHistory: parseJsonColumn<SkillChangeEntry[]>(row.change_history_json, [])
+  };
+}
+
+export function mapSkillExecutionRow(row: Record<string, unknown>): SkillExecutionRecord {
+  return {
+    id: String(row.id),
+    skillId: String(row.skill_id),
+    channelId: row.channel_id ? String(row.channel_id) : null,
+    providerId: String(row.provider_id),
+    status: row.status as SkillExecutionRecord['status'],
+    inputPayload: parseJsonColumn<Record<string, unknown>>(row.input_json, {}),
+    outputPayload: parseJsonColumn<Record<string, unknown>>(row.output_json, {}),
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    executedAt: toIsoString(row.executed_at)
+  };
+}
+
 export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Cloud API & Auth Foundation',
@@ -257,8 +427,8 @@ export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Channel Brain & GitHub AI Skills',
     phase: 'Phase 3',
-    status: 'NOT STARTED' as const,
-    note: 'Declarative SKILL.md inspection & topic memory planned for Phase 3.'
+    status: 'IMPLEMENTED' as const,
+    note: 'Persistent memory provenance, lexical topic deduplication, GitHub SKILL.md scanner, declarative-only registry & provider-independent AI interface.'
   },
   {
     module: 'Script, TTS, Visuals & FFmpeg Studio',

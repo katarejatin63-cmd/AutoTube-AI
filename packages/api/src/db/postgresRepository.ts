@@ -9,29 +9,50 @@ import {
   redactString,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
+  type ChannelMemoryRecord,
   type ChannelRecord,
   type ConnectionStatus,
+  type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type MemoryCategory,
+  type MemoryConfirmationStatus,
   type RefreshTokenStatus,
   type SecurityEventRecord,
+  type SkillCategory,
+  type SkillChangeEntry,
+  type SkillDependencyRecord,
+  type SkillExecutionMode,
+  type SkillExecutionRecord,
+  type SkillInspectionReport,
+  type SkillManifestData,
+  type SkillRecord,
+  type SkillSecurityStatus,
   type StorageAssetCategory,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
+  type TopicIdeaRecord,
+  type TopicIdeaStatus,
   type UserSummary,
   type WorkerHeartbeatInput,
   type WorkerHeartbeatRecord
 } from '@autotube/shared';
+import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  mapChannelMemoryRow,
   mapChannelRow,
   mapSecurityEventRow,
+  mapSkillExecutionRow,
+  mapSkillRow,
   mapStorageObjectRow,
   mapTaskEventRow,
   mapTaskRow,
+  mapTopicIdeaRow,
   mapUserSummary,
   mapWorkerRow,
+  mergeChannelConfigInput,
   parseJsonColumn,
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
@@ -261,8 +282,8 @@ export class PostgresRepository implements StorageRepository {
       await client.query('BEGIN');
       await client.query(
         `INSERT INTO youtube_channels
-         (id, user_id, channel_name, channel_url, niche, language, configuration_json, connection_status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'DISCONNECTED')`,
+         (id, user_id, channel_name, channel_url, niche, language, configuration_json, connection_status, profile_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'DISCONNECTED', $8)`,
         [
           channelUuid,
           userId,
@@ -270,7 +291,8 @@ export class PostgresRepository implements StorageRepository {
           input.channelUrl || null,
           input.niche,
           input.language,
-          JSON.stringify(configPayload)
+          JSON.stringify(configPayload),
+          input.profileSource === 'dev_fixture' ? 'dev_fixture' : 'manual_profile'
         ]
       );
       await client.query(
@@ -293,26 +315,7 @@ export class PostgresRepository implements StorageRepository {
   async updateChannel(userId: string, channelId: string, input: ChannelConfigUpdate): Promise<ChannelRecord | null> {
     const existing = await this.getChannelById(userId, channelId);
     if (!existing) return null;
-    const merged: ChannelConfigInput = {
-      channelName: input.channelName ?? existing.channelName,
-      channelUrl: input.channelUrl !== undefined ? input.channelUrl : existing.channelUrl ?? '',
-      niche: input.niche ?? existing.niche,
-      subtopics: input.subtopics ?? existing.subtopics,
-      targetAudience: input.targetAudience ?? existing.targetAudience,
-      audienceLevel: (input.audienceLevel ?? existing.audienceLevel) as ChannelConfigInput['audienceLevel'],
-      language: input.language ?? existing.language,
-      secondaryLanguages: input.secondaryLanguages ?? existing.secondaryLanguages,
-      videoFormats: input.videoFormats ?? existing.videoFormats,
-      preferredDurationSec: input.preferredDurationSec ?? existing.preferredDurationSec,
-      narrationStyle: input.narrationStyle ?? existing.narrationStyle,
-      voicePreference: input.voicePreference ?? existing.voicePreference,
-      visualStyle: input.visualStyle ?? existing.visualStyle,
-      publishingFrequency: input.publishingFrequency ?? existing.publishingFrequency,
-      preferredTimes: input.preferredTimes ?? existing.preferredTimes,
-      contentRestrictions: input.contentRestrictions ?? existing.contentRestrictions,
-      topicsToAvoid: input.topicsToAvoid ?? existing.topicsToAvoid,
-      publishingMode: input.publishingMode ?? existing.publishingMode
-    };
+    const merged = mergeChannelConfigInput(existing, input);
     const payload = buildChannelConfigPayload(merged);
     const client = await this.pool.connect();
     try {
@@ -320,14 +323,15 @@ export class PostgresRepository implements StorageRepository {
       await client.query(
         `UPDATE youtube_channels
          SET channel_name = $1, channel_url = $2, niche = $3, language = $4,
-             configuration_json = $5::jsonb, updated_at = NOW()
-         WHERE id = $6 AND user_id = $7`,
+             configuration_json = $5::jsonb, profile_source = $6, updated_at = NOW()
+         WHERE id = $7 AND user_id = $8`,
         [
           merged.channelName,
           merged.channelUrl || null,
           merged.niche,
           merged.language,
           JSON.stringify(payload),
+          merged.profileSource,
           channelId,
           userId
         ]
@@ -474,6 +478,7 @@ export class PostgresRepository implements StorageRepository {
            refresh_token_status = $9,
            last_verified_at = $10,
            connection_status = 'CONNECTED',
+           profile_source = 'verified_youtube',
            revoked_at = NULL,
            oauth_error_message = NULL,
            updated_at = NOW()
@@ -563,6 +568,7 @@ export class PostgresRepository implements StorageRepository {
              access_token_expires_at = NULL,
              refresh_token_status = 'missing',
              connection_status = 'DISCONNECTED',
+             profile_source = 'manual_profile',
              revoked_at = $1,
              oauth_error_message = NULL,
              updated_at = NOW()
@@ -1143,6 +1149,350 @@ export class PostgresRepository implements StorageRepository {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const res = await this.pool.query(`SELECT * FROM security_events ORDER BY timestamp DESC LIMIT $1`, [safeLimit]);
     return res.rows.map(mapSecurityEventRow);
+  }
+
+  async createChannelMemory(
+    channelId: string,
+    input: z.output<typeof CreateChannelMemorySchema>
+  ): Promise<ChannelMemoryRecord> {
+    const id = crypto.randomUUID();
+    const res = await this.pool.query(
+      `INSERT INTO channel_memory
+       (id, channel_id, memory_type, content_json, source, confidence, confirmation_status, related_project_id, related_video_id)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)
+       RETURNING *`,
+      [
+        id,
+        channelId,
+        input.category,
+        JSON.stringify(redactSensitiveData(input.content)),
+        input.source,
+        input.confidence,
+        input.confirmationStatus,
+        input.relatedProjectId ?? null,
+        input.relatedVideoId ?? null
+      ]
+    );
+    return mapChannelMemoryRow(res.rows[0]!);
+  }
+
+  async listChannelMemory(
+    channelId: string,
+    filters?: { category?: MemoryCategory; confirmationStatus?: MemoryConfirmationStatus }
+  ): Promise<ChannelMemoryRecord[]> {
+    const conditions = ['channel_id = $1'];
+    const params: unknown[] = [channelId];
+    if (filters?.category) {
+      params.push(filters.category);
+      conditions.push(`memory_type = $${params.length}`);
+    }
+    if (filters?.confirmationStatus) {
+      params.push(filters.confirmationStatus);
+      conditions.push(`confirmation_status = $${params.length}`);
+    }
+    const res = await this.pool.query(
+      `SELECT * FROM channel_memory WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC LIMIT 200`,
+      params
+    );
+    return res.rows.map(mapChannelMemoryRow);
+  }
+
+  async getChannelMemoryById(channelId: string, memoryId: string): Promise<ChannelMemoryRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM channel_memory WHERE id = $1 AND channel_id = $2`,
+      [memoryId, channelId]
+    );
+    return res.rows[0] ? mapChannelMemoryRow(res.rows[0]) : null;
+  }
+
+  async correctChannelMemory(
+    channelId: string,
+    memoryId: string,
+    input: {
+      content?: Record<string, unknown>;
+      confirmationStatus?: MemoryConfirmationStatus;
+      confidence?: number;
+      reason: string;
+    }
+  ): Promise<ChannelMemoryRecord | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query(
+        `SELECT * FROM channel_memory WHERE id = $1 AND channel_id = $2 FOR UPDATE`,
+        [memoryId, channelId]
+      );
+      const row = existingRes.rows[0];
+      if (!row) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const existing = mapChannelMemoryRow(row);
+      const nextHistory = [
+        ...existing.correctionHistory,
+        {
+          correctedAt: new Date().toISOString(),
+          previousContent: existing.content,
+          previousConfirmationStatus: existing.confirmationStatus,
+          reason: input.reason
+        }
+      ];
+      const nextContent = input.content ? (redactSensitiveData(input.content) as Record<string, unknown>) : existing.content;
+      const nextStatus = input.confirmationStatus ?? 'confirmed';
+      const nextConfidence = input.confidence ?? existing.confidence;
+
+      const updated = await client.query(
+        `UPDATE channel_memory
+         SET content_json = $1::jsonb,
+             confirmation_status = $2,
+             confidence = $3,
+             correction_history_json = $4::jsonb,
+             updated_at = NOW()
+         WHERE id = $5 AND channel_id = $6
+         RETURNING *`,
+        [JSON.stringify(nextContent), nextStatus, nextConfidence, JSON.stringify(nextHistory), memoryId, channelId]
+      );
+      await client.query('COMMIT');
+      return mapChannelMemoryRow(updated.rows[0]!);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteChannelMemory(channelId: string, memoryId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `DELETE FROM channel_memory WHERE id = $1 AND channel_id = $2`,
+      [memoryId, channelId]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async createTopicIdea(input: {
+    channelId: string;
+    topic: string;
+    normalizedTopic: string;
+    status: TopicIdeaStatus;
+    notes: string | null;
+    duplicateOverride: boolean;
+    overrideReason: string | null;
+    relevanceScore?: number;
+  }): Promise<TopicIdeaRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO content_ideas
+       (id, channel_id, topic, normalized_topic, research_json, relevance_score, status, duplicate_override, override_reason)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.channelId,
+        input.topic,
+        input.normalizedTopic,
+        JSON.stringify({ notes: input.notes ?? undefined }),
+        input.relevanceScore ?? 0,
+        input.status,
+        input.duplicateOverride,
+        input.overrideReason
+      ]
+    );
+    return mapTopicIdeaRow(res.rows[0]!);
+  }
+
+  async listTopicIdeas(channelId: string, statusFilter?: TopicIdeaStatus): Promise<TopicIdeaRecord[]> {
+    const res = statusFilter
+      ? await this.pool.query(
+          `SELECT * FROM content_ideas WHERE channel_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT 200`,
+          [channelId, statusFilter]
+        )
+      : await this.pool.query(
+          `SELECT * FROM content_ideas WHERE channel_id = $1 ORDER BY created_at DESC LIMIT 200`,
+          [channelId]
+        );
+    return res.rows.map(mapTopicIdeaRow);
+  }
+
+  async deleteTopicIdea(channelId: string, ideaId: string): Promise<boolean> {
+    const res = await this.pool.query(`DELETE FROM content_ideas WHERE id = $1 AND channel_id = $2`, [
+      ideaId,
+      channelId
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async upsertSkill(input: {
+    skillName: string;
+    description: string;
+    repositoryUrl: string;
+    pinnedCommit: string;
+    version: string;
+    license: string;
+    licenseVerified: boolean;
+    category: SkillCategory;
+    executionMode: SkillExecutionMode;
+    manifest: SkillManifestData;
+    requiredPermissions: string[];
+    dependencies: SkillDependencyRecord[];
+    inspectionReport: SkillInspectionReport;
+    securityStatus: SkillSecurityStatus;
+    active: boolean;
+    lastVerifiedAt: string;
+    changeEntry: SkillChangeEntry;
+  }): Promise<SkillRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query(`SELECT * FROM ai_skills WHERE skill_name = $1 FOR UPDATE`, [
+        input.skillName
+      ]);
+      const existingRow = existingRes.rows[0];
+      if (existingRow) {
+        const prevHistory = parseJsonColumn<SkillChangeEntry[]>(existingRow.change_history_json, []);
+        const nextHistory = [...prevHistory, input.changeEntry];
+        const res = await client.query(
+          `UPDATE ai_skills
+           SET description = $1, repository_url = $2, commit_hash = $3, version = $4, license = $5,
+               category = $6, execution_mode = $7, manifest_json = $8::jsonb, permissions_json = $9::jsonb,
+               dependencies_json = $10::jsonb, inspection_report_json = $11::jsonb,
+               security_status = $12, verification_status = $13, active = $14,
+               last_verified_at = $15, change_history_json = $16::jsonb, updated_at = NOW()
+           WHERE id = $17
+           RETURNING *`,
+          [
+            input.description,
+            input.repositoryUrl,
+            input.pinnedCommit,
+            input.version,
+            input.license,
+            input.category,
+            input.executionMode,
+            JSON.stringify(input.manifest),
+            JSON.stringify(input.requiredPermissions),
+            JSON.stringify(input.dependencies),
+            JSON.stringify(input.inspectionReport),
+            input.securityStatus,
+            input.securityStatus,
+            input.active,
+            input.lastVerifiedAt,
+            JSON.stringify(nextHistory),
+            existingRow.id
+          ]
+        );
+        await client.query('COMMIT');
+        return mapSkillRow(res.rows[0]!);
+      }
+
+      const res = await client.query(
+        `INSERT INTO ai_skills
+         (id, skill_name, description, repository_url, commit_hash, version, license, category,
+          execution_mode, manifest_json, permissions_json, dependencies_json, inspection_report_json,
+          security_status, verification_status, active, last_verified_at, change_history_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18::jsonb)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.skillName,
+          input.description,
+          input.repositoryUrl,
+          input.pinnedCommit,
+          input.version,
+          input.license,
+          input.category,
+          input.executionMode,
+          JSON.stringify(input.manifest),
+          JSON.stringify(input.requiredPermissions),
+          JSON.stringify(input.dependencies),
+          JSON.stringify(input.inspectionReport),
+          input.securityStatus,
+          input.securityStatus,
+          input.active,
+          input.lastVerifiedAt,
+          JSON.stringify([input.changeEntry])
+        ]
+      );
+      await client.query('COMMIT');
+      return mapSkillRow(res.rows[0]!);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listSkills(): Promise<SkillRecord[]> {
+    const res = await this.pool.query(`SELECT * FROM ai_skills ORDER BY updated_at DESC`);
+    return res.rows.map(mapSkillRow);
+  }
+
+  async getSkillById(skillId: string): Promise<SkillRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM ai_skills WHERE id = $1`, [skillId]);
+    return res.rows[0] ? mapSkillRow(res.rows[0]) : null;
+  }
+
+  async setSkillActive(skillId: string, active: boolean, reason: string): Promise<SkillRecord | null> {
+    const existing = await this.getSkillById(skillId);
+    if (!existing) return null;
+    const nextHistory: SkillChangeEntry[] = [
+      ...existing.changeHistory,
+      {
+        timestamp: new Date().toISOString(),
+        action: active ? 'ACTIVATED' : 'DEACTIVATED',
+        pinnedCommit: existing.pinnedCommit,
+        note: reason
+      }
+    ];
+    const res = await this.pool.query(
+      `UPDATE ai_skills SET active = $1, change_history_json = $2::jsonb, updated_at = NOW()
+       WHERE id = $3 RETURNING *`,
+      [active, JSON.stringify(nextHistory), skillId]
+    );
+    return res.rows[0] ? mapSkillRow(res.rows[0]) : null;
+  }
+
+  async deleteSkill(skillId: string): Promise<boolean> {
+    const res = await this.pool.query(`DELETE FROM ai_skills WHERE id = $1`, [skillId]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async recordSkillExecution(input: {
+    skillId: string;
+    channelId: string | null;
+    providerId: string;
+    status: SkillExecutionRecord['status'];
+    inputPayload: Record<string, unknown>;
+    outputPayload: Record<string, unknown>;
+    errorMessage?: string | null;
+  }): Promise<SkillExecutionRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO skill_executions
+       (id, skill_id, channel_id, provider_id, status, input_json, output_json, error_message)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.skillId,
+        input.channelId,
+        input.providerId,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.inputPayload)),
+        JSON.stringify(redactSensitiveData(input.outputPayload)),
+        input.errorMessage ?? null
+      ]
+    );
+    return mapSkillExecutionRow(res.rows[0]!);
+  }
+
+  async listSkillExecutions(skillId?: string, limit = 50): Promise<SkillExecutionRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const res = skillId
+      ? await this.pool.query(
+          `SELECT * FROM skill_executions WHERE skill_id = $1 ORDER BY executed_at DESC LIMIT $2`,
+          [skillId, safeLimit]
+        )
+      : await this.pool.query(`SELECT * FROM skill_executions ORDER BY executed_at DESC LIMIT $1`, [safeLimit]);
+    return res.rows.map(mapSkillExecutionRow);
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

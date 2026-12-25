@@ -1,10 +1,20 @@
 import type {
+  AiProviderStatus,
   ChannelConfigInput,
+  ChannelMemoryRecord,
   ChannelRecord,
   DashboardOverviewResponse,
   HealthStatusResponse,
+  MemoryCategory,
+  MemoryConfirmationStatus,
   SecurityEventRecord,
+  SkillCategory,
+  SkillExecutionRecord,
+  SkillRecord,
   TaskRecord,
+  TopicIdeaRecord,
+  TopicIdeaStatus,
+  TopicSimilarityCheckResult,
   UserSummary,
   WorkerHeartbeatRecord
 } from '@autotube/shared';
@@ -15,11 +25,13 @@ const BROWSER_TOKEN_KEY = 'autotube.sessionToken';
 export class ApiClientError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -69,11 +81,12 @@ async function request<T>(
       headers: extraHeaders
     });
     if (!resp.ok) {
-      const errObj = (resp.data ?? {}) as { error?: string; message?: string };
+      const errObj = (resp.data ?? {}) as Record<string, unknown>;
       throw new ApiClientError(
         resp.status,
-        errObj.error ?? 'API_ERROR',
-        errObj.message ?? `Request failed (${resp.status})`
+        String(errObj.error ?? 'API_ERROR'),
+        String(errObj.message ?? `Request failed (${resp.status})`),
+        errObj
       );
     }
     return resp.data as T;
@@ -100,7 +113,8 @@ async function request<T>(
     throw new ApiClientError(
       res.status,
       String(data.error ?? 'API_ERROR'),
-      String(data.message ?? `Request failed (${res.status})`)
+      String(data.message ?? `Request failed (${res.status})`),
+      data
     );
   }
   return data as T;
@@ -238,5 +252,130 @@ export const apiClient = {
       'POST',
       `/api/v1/youtube/channels/${channelProfileId}/disconnect`,
       {}
-    )
+    ),
+
+  listChannelMemory: (
+    channelId: string,
+    filters?: { category?: MemoryCategory; confirmationStatus?: MemoryConfirmationStatus }
+  ) => {
+    const params = new URLSearchParams();
+    if (filters?.category) params.set('category', filters.category);
+    if (filters?.confirmationStatus) params.set('confirmationStatus', filters.confirmationStatus);
+    const qs = params.toString();
+    return request<{ memories: ChannelMemoryRecord[] }>(
+      'GET',
+      `/api/v1/brain/${channelId}/memory${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  createChannelMemory: (
+    channelId: string,
+    payload: {
+      category: MemoryCategory;
+      content: Record<string, unknown>;
+      source: string;
+      confidence: number;
+      confirmationStatus: MemoryConfirmationStatus;
+    }
+  ) => request<{ memory: ChannelMemoryRecord }>('POST', `/api/v1/brain/${channelId}/memory`, payload),
+
+  correctChannelMemory: (
+    channelId: string,
+    memoryId: string,
+    payload: {
+      content?: Record<string, unknown>;
+      confirmationStatus?: MemoryConfirmationStatus;
+      confidence?: number;
+      reason: string;
+    }
+  ) =>
+    request<{ memory: ChannelMemoryRecord }>(
+      'PATCH',
+      `/api/v1/brain/${channelId}/memory/${memoryId}/correct`,
+      payload
+    ),
+
+  deleteChannelMemory: (channelId: string, memoryId: string) =>
+    request<{ ok: boolean }>('DELETE', `/api/v1/brain/${channelId}/memory/${memoryId}`),
+
+  listTopics: (channelId: string, status?: TopicIdeaStatus) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ topics: TopicIdeaRecord[] }>('GET', `/api/v1/brain/${channelId}/topics${qs}`);
+  },
+
+  checkTopicSimilarity: (channelId: string, candidateTopic: string, similarityThreshold = 0.55) =>
+    request<{ checkResult: TopicSimilarityCheckResult; avoidedTopicWarnings: string[] }>(
+      'POST',
+      `/api/v1/brain/${channelId}/topics/check`,
+      { candidateTopic, similarityThreshold }
+    ),
+
+  recordTopicIdea: (
+    channelId: string,
+    payload: {
+      topic: string;
+      status: TopicIdeaStatus;
+      notes?: string;
+      overrideDuplicate?: boolean;
+      overrideReason?: string;
+      similarityThreshold?: number;
+    }
+  ) =>
+    request<{
+      idea: TopicIdeaRecord;
+      checkResult: TopicSimilarityCheckResult;
+      avoidedTopicWarnings: string[];
+    }>('POST', `/api/v1/brain/${channelId}/topics`, payload),
+
+  deleteTopicIdea: (channelId: string, ideaId: string) =>
+    request<{ ok: boolean }>('DELETE', `/api/v1/brain/${channelId}/topics/${ideaId}`),
+
+  getAiProviderStatus: () =>
+    request<{ provider: AiProviderStatus; costPolicy: string }>('GET', '/api/v1/skills/providers/status'),
+
+  listSkills: () => request<{ skills: SkillRecord[] }>('GET', '/api/v1/skills'),
+
+  listSkillExecutions: (skillId?: string, limit = 50) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (skillId) params.set('skillId', skillId);
+    return request<{ executions: SkillExecutionRecord[] }>(
+      'GET',
+      `/api/v1/skills/executions?${params.toString()}`
+    );
+  },
+
+  registerSkill: (payload: {
+    repositoryUrl: string;
+    commitRef?: string;
+    skillPath?: string;
+    category: SkillCategory;
+  }) =>
+    request<{
+      skill: SkillRecord;
+      policyDecision: { activatable: boolean; reason: string };
+    }>('POST', '/api/v1/skills/register', payload),
+
+  activateSkill: (skillId: string) =>
+    request<{ skill: SkillRecord }>('POST', `/api/v1/skills/${skillId}/activate`, {}),
+
+  deactivateSkill: (skillId: string) =>
+    request<{ skill: SkillRecord }>('POST', `/api/v1/skills/${skillId}/deactivate`, {}),
+
+  deleteSkill: (skillId: string) => request<{ ok: boolean }>('DELETE', `/api/v1/skills/${skillId}`),
+
+  executeSkill: (
+    skillId: string,
+    payload: { channelId?: string | null; taskInput: string }
+  ) =>
+    request<{
+      provider: AiProviderStatus;
+      inference: {
+        status: string;
+        providerId: string;
+        isFixture: boolean;
+        outputText?: string;
+        message?: string;
+      };
+      execution: SkillExecutionRecord;
+    }>('POST', `/api/v1/skills/${skillId}/execute`, payload)
 };

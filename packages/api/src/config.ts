@@ -34,6 +34,11 @@ export interface AppConfig {
     workflowId: string;
     token: string | null;
   };
+  githubSkillsToken: string | null;
+  ai: {
+    geminiApiKey: string | null;
+    geminiModel: string;
+  };
   artifactStorage: {
     provider: 'local_temp' | 'supabase' | 'backblaze_b2';
     localRoot: string;
@@ -169,6 +174,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       repo: env.GITHUB_REPO?.trim() || null,
       workflowId: env.GITHUB_WORKFLOW_ID?.trim() || 'cloud-worker.yml',
       token: env.GITHUB_DISPATCH_TOKEN?.trim() || null
+    },
+    githubSkillsToken: env.GITHUB_SKILLS_TOKEN?.trim() || null,
+    ai: {
+      geminiApiKey: env.GEMINI_API_KEY?.trim() || null,
+      geminiModel: env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
     },
     artifactStorage: {
       provider: storageProvider,
