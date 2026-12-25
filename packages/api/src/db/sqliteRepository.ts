@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  assertValidMediaJobTransition,
   assertValidTaskTransition,
   redactSensitiveData,
   redactString,
   type AiProviderStateRecord,
   type AiUsageRecord,
+  type AudioNormalizationMetadata,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
@@ -21,6 +23,15 @@ import {
   type CreateTaskInput,
   type DashboardOverviewResponse,
   type GenerationHistoryRecord,
+  type MediaAssetOrigin,
+  type MediaAssetRecord,
+  type MediaAssetType,
+  type MediaGenerationHistoryRecord,
+  type MediaJobRecord,
+  type MediaJobState,
+  type MediaJobStateHistoryEntry,
+  type MediaJobType,
+  type MediaValidationReport,
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type RefreshTokenStatus,
@@ -42,6 +53,7 @@ import {
   type StorageAssetCategory,
   type StoryboardRecord,
   type StoryboardScene,
+  type SubtitleFormat,
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
@@ -63,6 +75,9 @@ import {
   mapClaimVerificationRow,
   mapContentCandidateRow,
   mapGenerationHistoryRow,
+  mapMediaAssetRow,
+  mapMediaGenerationHistoryRow,
+  mapMediaJobRow,
   mapResearchSessionRow,
   mapResearchSourceRow,
   mapScriptVersionRow,
@@ -503,6 +518,97 @@ CREATE TABLE IF NOT EXISTS generation_history (
   is_fixture INTEGER NOT NULL DEFAULT 0,
   input_summary_json TEXT NOT NULL DEFAULT '{}',
   output_summary_json TEXT NOT NULL DEFAULT '{}',
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  script_version_id TEXT REFERENCES script_versions(id) ON DELETE SET NULL,
+  storyboard_id TEXT REFERENCES storyboards(id) ON DELETE SET NULL,
+  scene_id TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  asset_role TEXT NOT NULL DEFAULT 'scene_asset',
+  title TEXT NOT NULL,
+  storage_provider TEXT NOT NULL,
+  object_key TEXT NOT NULL UNIQUE,
+  storage_object_id TEXT REFERENCES storage_objects(id) ON DELETE SET NULL,
+  mime_type TEXT NOT NULL,
+  file_extension TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  checksum_sha256 TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  source_url TEXT,
+  license TEXT NOT NULL,
+  retrieved_at TEXT,
+  language TEXT,
+  voice_identity TEXT,
+  duration_ms INTEGER,
+  sample_rate_hz INTEGER,
+  channels INTEGER,
+  normalization_meta_json TEXT,
+  width INTEGER,
+  height INTEGER,
+  subtitle_format TEXT,
+  encoding TEXT,
+  cue_count INTEGER,
+  validation_status TEXT NOT NULL DEFAULT 'pending',
+  validation_report_json TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  expires_at TEXT,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  script_version_id TEXT REFERENCES script_versions(id) ON DELETE SET NULL,
+  storyboard_id TEXT REFERENCES storyboards(id) ON DELETE SET NULL,
+  scene_id TEXT NOT NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  job_type TEXT NOT NULL,
+  state TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  provider_id TEXT NOT NULL,
+  requested_format TEXT NOT NULL,
+  requested_language TEXT,
+  input_payload_json TEXT NOT NULL DEFAULT '{}',
+  output_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  max_retries INTEGER NOT NULL DEFAULT 3,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  timeout_sec INTEGER NOT NULL DEFAULT 600,
+  error_code TEXT,
+  error_message TEXT,
+  verification_report_json TEXT,
+  state_history_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_generation_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES video_projects(id) ON DELETE CASCADE,
+  media_job_id TEXT REFERENCES media_jobs(id) ON DELETE SET NULL,
+  media_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+  operation TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}',
   error_code TEXT,
   error_message TEXT,
   created_at TEXT NOT NULL
@@ -2792,6 +2898,509 @@ export class SqliteDevRepository implements StorageRepository {
             .all(channelId, safeLimit)
     ) as Record<string, unknown>[];
     return rows.map(mapGenerationHistoryRow);
+  }
+
+  async getActiveStorageObjectCount(provider?: string): Promise<number> {
+    const row = (
+      provider
+        ? this.getDb()
+            .prepare(`SELECT COUNT(*) AS count FROM storage_objects WHERE deleted_at IS NULL AND provider = ?`)
+            .get(provider)
+        : this.getDb().prepare(`SELECT COUNT(*) AS count FROM storage_objects WHERE deleted_at IS NULL`).get()
+    ) as { count: number };
+    return Number(row?.count ?? 0);
+  }
+
+  async createMediaAsset(input: Parameters<StorageRepository['createMediaAsset']>[0]): Promise<MediaAssetRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO media_assets (
+          id, user_id, channel_id, project_id, script_version_id, storyboard_id, scene_id,
+          media_type, asset_role, title, storage_provider, object_key, storage_object_id,
+          mime_type, file_extension, size_bytes, checksum_sha256, origin, provider_id,
+          source_url, license, retrieved_at, language, voice_identity, duration_ms,
+          sample_rate_hz, channels, normalization_meta_json, width, height, subtitle_format,
+          encoding, cue_count, validation_status, validation_report_json, status, metadata_json,
+          expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.projectId,
+        input.scriptVersionId ?? null,
+        input.storyboardId ?? null,
+        input.sceneId,
+        input.mediaType,
+        input.assetRole,
+        input.title,
+        input.storageProvider,
+        input.objectKey,
+        input.storageObjectId ?? null,
+        input.mimeType,
+        input.fileExtension,
+        input.sizeBytes,
+        input.checksumSha256,
+        input.origin,
+        input.providerId,
+        input.sourceUrl ?? null,
+        input.license,
+        input.retrievedAt ?? null,
+        input.language ?? null,
+        input.voiceIdentity ?? null,
+        input.durationMs ?? null,
+        input.sampleRateHz ?? null,
+        input.channels ?? null,
+        input.normalizationMeta ? JSON.stringify(input.normalizationMeta) : null,
+        input.width ?? null,
+        input.height ?? null,
+        input.subtitleFormat ?? null,
+        input.encoding ?? null,
+        input.cueCount ?? null,
+        input.validationStatus,
+        input.validationReport ? JSON.stringify(redactSensitiveData(input.validationReport)) : null,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.metadata ?? {})),
+        input.expiresAt ?? null,
+        now,
+        now
+      );
+    const row = this.getDb().prepare(`SELECT * FROM media_assets WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapMediaAssetRow(row);
+  }
+
+  async listMediaAssets(
+    userId: string,
+    filters?: { projectId?: string; channelId?: string; mediaType?: MediaAssetType }
+  ): Promise<MediaAssetRecord[]> {
+    const clauses = ['user_id = ?', 'deleted_at IS NULL'];
+    const params: Array<string> = [userId];
+    if (filters?.projectId) {
+      clauses.push('project_id = ?');
+      params.push(filters.projectId);
+    }
+    if (filters?.channelId) {
+      clauses.push('channel_id = ?');
+      params.push(filters.channelId);
+    }
+    if (filters?.mediaType) {
+      clauses.push('media_type = ?');
+      params.push(filters.mediaType);
+    }
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM media_assets WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapMediaAssetRow);
+  }
+
+  async getMediaAssetById(userId: string, assetId: string): Promise<MediaAssetRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM media_assets WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+      .get(assetId, userId) as Record<string, unknown> | undefined;
+    return row ? mapMediaAssetRow(row) : null;
+  }
+
+  async updateMediaAsset(
+    userId: string,
+    assetId: string,
+    updates: Parameters<StorageRepository['updateMediaAsset']>[2]
+  ): Promise<MediaAssetRecord | null> {
+    const existing = await this.getMediaAssetById(userId, assetId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `UPDATE media_assets SET
+          title = ?, size_bytes = ?, checksum_sha256 = ?, mime_type = ?, file_extension = ?,
+          language = ?, duration_ms = ?, subtitle_format = ?, encoding = ?, cue_count = ?,
+          validation_status = ?, validation_report_json = ?, status = ?, metadata_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        updates.title ?? existing.title,
+        updates.sizeBytes ?? existing.sizeBytes,
+        updates.checksumSha256 ?? existing.checksumSha256,
+        updates.mimeType ?? existing.mimeType,
+        updates.fileExtension ?? existing.fileExtension,
+        updates.language !== undefined ? updates.language : existing.language,
+        updates.durationMs !== undefined ? updates.durationMs : existing.durationMs,
+        updates.subtitleFormat !== undefined ? updates.subtitleFormat : existing.subtitleFormat,
+        updates.encoding !== undefined ? updates.encoding : existing.encoding,
+        updates.cueCount !== undefined ? updates.cueCount : existing.cueCount,
+        updates.validationStatus ?? existing.validationStatus,
+        updates.validationReport !== undefined
+          ? updates.validationReport
+            ? JSON.stringify(redactSensitiveData(updates.validationReport))
+            : null
+          : existing.validationReport
+          ? JSON.stringify(existing.validationReport)
+          : null,
+        updates.status ?? existing.status,
+        JSON.stringify(redactSensitiveData(updates.metadata ?? existing.metadata)),
+        now,
+        assetId,
+        userId
+      );
+    return this.getMediaAssetById(userId, assetId);
+  }
+
+  async markMediaAssetDeleted(userId: string, assetId: string, deletedAtIso: string): Promise<boolean> {
+    const res = this.getDb()
+      .prepare(`UPDATE media_assets SET deleted_at = ?, status = 'deleted', updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+      .run(deletedAtIso, deletedAtIso, assetId, userId);
+    return Number(res.changes) > 0;
+  }
+
+  async createMediaJob(
+    input: Parameters<StorageRepository['createMediaJob']>[0]
+  ): Promise<{ job: MediaJobRecord; created: boolean }> {
+    const existing = this.getDb()
+      .prepare(`SELECT * FROM media_jobs WHERE idempotency_key = ?`)
+      .get(input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (existing) {
+      return { job: mapMediaJobRow(existing), created: false };
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const history: MediaJobStateHistoryEntry[] = input.stateHistory ?? [
+      { from: null, to: input.state, at: now, actor: 'api', note: input.errorMessage ?? 'Job registered' }
+    ];
+    this.getDb()
+      .prepare(
+        `INSERT INTO media_jobs (
+          id, user_id, channel_id, project_id, script_version_id, storyboard_id, scene_id,
+          task_id, job_type, state, idempotency_key, provider_id, requested_format, requested_language,
+          input_payload_json, output_asset_id, retry_count, max_retries, timeout_sec,
+          error_code, error_message, state_history_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.projectId,
+        input.scriptVersionId ?? null,
+        input.storyboardId ?? null,
+        input.sceneId,
+        input.taskId ?? null,
+        input.jobType,
+        input.state,
+        input.idempotencyKey,
+        input.providerId,
+        input.requestedFormat,
+        input.requestedLanguage ?? null,
+        JSON.stringify(redactSensitiveData(input.inputPayload ?? {})),
+        input.maxRetries ?? 3,
+        input.timeoutSec ?? 600,
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        JSON.stringify(history),
+        now,
+        now
+      );
+    const row = this.getDb().prepare(`SELECT * FROM media_jobs WHERE id = ?`).get(id) as Record<string, unknown>;
+    return { job: mapMediaJobRow(row), created: true };
+  }
+
+  async listMediaJobs(
+    userId: string,
+    filters?: { projectId?: string; state?: MediaJobState }
+  ): Promise<MediaJobRecord[]> {
+    const clauses = ['user_id = ?'];
+    const params: string[] = [userId];
+    if (filters?.projectId) {
+      clauses.push('project_id = ?');
+      params.push(filters.projectId);
+    }
+    if (filters?.state) {
+      clauses.push('state = ?');
+      params.push(filters.state);
+    }
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM media_jobs WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapMediaJobRow);
+  }
+
+  async getMediaJobById(userId: string, jobId: string): Promise<MediaJobRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM media_jobs WHERE id = ? AND user_id = ?`)
+      .get(jobId, userId) as Record<string, unknown> | undefined;
+    return row ? mapMediaJobRow(row) : null;
+  }
+
+  async getMediaJobByIdInternal(jobId: string): Promise<MediaJobRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM media_jobs WHERE id = ?`)
+      .get(jobId) as Record<string, unknown> | undefined;
+    return row ? mapMediaJobRow(row) : null;
+  }
+
+  async transitionMediaJob(
+    userId: string,
+    jobId: string,
+    nextState: MediaJobState,
+    options: Parameters<StorageRepository['transitionMediaJob']>[3]
+  ): Promise<MediaJobRecord | null> {
+    const existing = await this.getMediaJobById(userId, jobId);
+    if (!existing) return null;
+    assertValidMediaJobTransition(existing.state, nextState);
+    const now = new Date().toISOString();
+    const history: MediaJobStateHistoryEntry[] = [
+      ...existing.stateHistory,
+      { from: existing.state, to: nextState, at: now, actor: options.actor, note: options.note }
+    ];
+    this.getDb()
+      .prepare(
+        `UPDATE media_jobs SET
+          state = ?, output_asset_id = ?, retry_count = ?, lease_owner = NULL, lease_expires_at = NULL,
+          error_code = ?, error_message = ?, verification_report_json = ?, state_history_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(
+        nextState,
+        options.outputAssetId !== undefined ? options.outputAssetId : existing.outputAssetId,
+        options.incrementRetry ? existing.retryCount + 1 : existing.retryCount,
+        options.errorCode !== undefined ? options.errorCode : existing.errorCode,
+        options.errorMessage !== undefined
+          ? options.errorMessage
+            ? redactString(options.errorMessage)
+            : null
+          : existing.errorMessage,
+        options.verificationReport !== undefined
+          ? options.verificationReport
+            ? JSON.stringify(redactSensitiveData(options.verificationReport))
+            : null
+          : existing.verificationReport
+          ? JSON.stringify(existing.verificationReport)
+          : null,
+        JSON.stringify(history),
+        now,
+        jobId,
+        userId
+      );
+    return this.getMediaJobById(userId, jobId);
+  }
+
+  async reclaimExpiredMediaJobLeases(): Promise<number> {
+    const now = new Date().toISOString();
+    const expired = this.getDb()
+      .prepare(
+        `SELECT * FROM media_jobs WHERE state IN ('PROCESSING', 'VALIDATING') AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
+      )
+      .all(now) as Record<string, unknown>[];
+    let reclaimed = 0;
+    for (const raw of expired) {
+      const job = mapMediaJobRow(raw);
+      const nextRetry = job.retryCount + 1;
+      const nextState: MediaJobState = nextRetry >= job.maxRetries ? 'FAILED' : 'QUEUED';
+      const history: MediaJobStateHistoryEntry[] = [
+        ...job.stateHistory,
+        {
+          from: job.state,
+          to: nextState,
+          at: now,
+          actor: 'lease_reclaimer',
+          note: nextState === 'FAILED' ? 'Lease expired; max retries exhausted' : 'Lease expired; requeued'
+        }
+      ];
+      this.getDb()
+        .prepare(
+          `UPDATE media_jobs SET state = ?, retry_count = ?, lease_owner = NULL, lease_expires_at = NULL,
+           error_code = 'JOB_TIMEOUT', error_message = ?, state_history_json = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(
+          nextState,
+          nextRetry,
+          nextState === 'FAILED' ? 'Worker lease expired after max retries' : 'Worker lease expired; requeued',
+          JSON.stringify(history),
+          now,
+          job.id
+        );
+      reclaimed++;
+    }
+    return reclaimed;
+  }
+
+  async claimNextQueuedMediaJob(workerId: string, leaseSeconds: number): Promise<MediaJobRecord | null> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db
+        .prepare(`SELECT * FROM media_jobs WHERE state = 'QUEUED' ORDER BY created_at ASC LIMIT 1`)
+        .get() as Record<string, unknown> | undefined;
+      if (!row) {
+        db.exec('COMMIT');
+        return null;
+      }
+      const job = mapMediaJobRow(row);
+      const history: MediaJobStateHistoryEntry[] = [
+        ...job.stateHistory,
+        { from: 'QUEUED', to: 'PROCESSING', at: now, actor: workerId, note: `Leased for ${leaseSeconds}s` }
+      ];
+      db.prepare(
+        `UPDATE media_jobs SET state = 'PROCESSING', lease_owner = ?, lease_expires_at = ?,
+         state_history_json = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED'`
+      ).run(workerId, leaseExpiresAt, JSON.stringify(history), now, job.id);
+      const updated = db.prepare(`SELECT * FROM media_jobs WHERE id = ?`).get(job.id) as Record<string, unknown>;
+      db.exec('COMMIT');
+      return mapMediaJobRow(updated);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  async renewMediaJobLease(
+    jobId: string,
+    workerId: string,
+    leaseSeconds: number,
+    progressNote?: string
+  ) {
+    const job = await this.getMediaJobByIdInternal(jobId);
+    if (!job) return { status: 'not_found' as const };
+    if (job.state !== 'PROCESSING' && job.state !== 'VALIDATING') {
+      return { status: 'invalid_state' as const, currentState: job.state };
+    }
+    if (job.leaseOwner !== workerId) {
+      return { status: 'lease_ownership_mismatch' as const, currentOwner: job.leaseOwner };
+    }
+    const now = new Date().toISOString();
+    const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+    const history: MediaJobStateHistoryEntry[] = progressNote
+      ? [...job.stateHistory, { from: job.state, to: job.state, at: now, actor: workerId, note: progressNote }]
+      : job.stateHistory;
+    this.getDb()
+      .prepare(`UPDATE media_jobs SET lease_expires_at = ?, state_history_json = ?, updated_at = ? WHERE id = ?`)
+      .run(leaseExpiresAt, JSON.stringify(history), now, jobId);
+    const updated = await this.getMediaJobByIdInternal(jobId);
+    return { status: 'updated' as const, job: updated! };
+  }
+
+  async completeLeasedMediaJob(
+    jobId: string,
+    workerId: string,
+    targetState: 'READY' | 'FAILED' | 'BLOCKED',
+    options: Parameters<StorageRepository['completeLeasedMediaJob']>[3]
+  ) {
+    const job = await this.getMediaJobByIdInternal(jobId);
+    if (!job) return { status: 'not_found' as const };
+    if (job.state !== 'PROCESSING' && job.state !== 'VALIDATING') {
+      return { status: 'invalid_state' as const, currentState: job.state };
+    }
+    if (job.leaseOwner !== workerId) {
+      return { status: 'lease_ownership_mismatch' as const, currentOwner: job.leaseOwner };
+    }
+
+    if (targetState === 'READY') {
+      if (!options.outputAssetId) {
+        return { status: 'missing_valid_output' as const };
+      }
+      const asset = await this.getMediaAssetById(job.userId, options.outputAssetId);
+      if (!asset || asset.validationStatus !== 'valid' || asset.status !== 'ready') {
+        return { status: 'missing_valid_output' as const };
+      }
+    }
+
+    const now = new Date().toISOString();
+    let finalState: MediaJobState = targetState;
+    let nextRetry = job.retryCount;
+    const history: MediaJobStateHistoryEntry[] = [...job.stateHistory];
+
+    if (targetState === 'READY') {
+      history.push({ from: job.state, to: 'VALIDATING', at: now, actor: workerId, note: 'Validating output asset' });
+      history.push({ from: 'VALIDATING', to: 'READY', at: now, actor: workerId, note: 'Verified valid asset' });
+    } else if (targetState === 'FAILED' && options.retryable && job.retryCount + 1 < job.maxRetries) {
+      nextRetry = job.retryCount + 1;
+      history.push({ from: job.state, to: 'FAILED', at: now, actor: workerId, note: options.errorMessage ?? 'Worker failed' });
+      finalState = 'QUEUED';
+      history.push({ from: 'FAILED', to: 'QUEUED', at: now, actor: 'retry_policy', note: `Retry ${nextRetry}/${job.maxRetries}` });
+    } else {
+      if (targetState === 'FAILED') nextRetry = job.retryCount + 1;
+      history.push({ from: job.state, to: targetState, at: now, actor: workerId, note: options.errorMessage ?? targetState });
+    }
+
+    this.getDb()
+      .prepare(
+        `UPDATE media_jobs SET
+          state = ?, output_asset_id = ?, retry_count = ?, lease_owner = NULL, lease_expires_at = NULL,
+          error_code = ?, error_message = ?, verification_report_json = ?, state_history_json = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        finalState,
+        options.outputAssetId ?? job.outputAssetId,
+        nextRetry,
+        options.errorCode ?? null,
+        options.errorMessage ? redactString(options.errorMessage) : null,
+        JSON.stringify(redactSensitiveData(options.verificationReport)),
+        JSON.stringify(history),
+        now,
+        jobId
+      );
+    const updated = await this.getMediaJobByIdInternal(jobId);
+    return { status: 'updated' as const, job: updated! };
+  }
+
+  async recordMediaGenerationHistory(
+    input: Parameters<StorageRepository['recordMediaGenerationHistory']>[0]
+  ): Promise<MediaGenerationHistoryRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO media_generation_history (
+          id, user_id, channel_id, project_id, media_job_id, media_asset_id,
+          operation, provider_id, origin, status, details_json, error_code, error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.projectId,
+        input.mediaJobId ?? null,
+        input.mediaAssetId ?? null,
+        input.operation,
+        input.providerId,
+        input.origin,
+        input.status,
+        JSON.stringify(redactSensitiveData(input.details ?? {})),
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM media_generation_history WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapMediaGenerationHistoryRow(row);
+  }
+
+  async listMediaGenerationHistory(
+    userId: string,
+    filters?: { channelId?: string; projectId?: string; limit?: number }
+  ): Promise<MediaGenerationHistoryRecord[]> {
+    const safeLimit = Math.min(Math.max(filters?.limit ?? 50, 1), 200);
+    const clauses = ['user_id = ?'];
+    const params: Array<string | number> = [userId];
+    if (filters?.channelId) {
+      clauses.push('channel_id = ?');
+      params.push(filters.channelId);
+    }
+    if (filters?.projectId) {
+      clauses.push('project_id = ?');
+      params.push(filters.projectId);
+    }
+    params.push(safeLimit);
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM media_generation_history WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapMediaGenerationHistoryRow);
   }
 
   async getTaskEvents(taskId: string): Promise<TaskEventRecord[]> {

@@ -1,6 +1,6 @@
 # THIRD_PARTY_LICENSES.md — Dependencies, Skills & Assets
 
-Maintained per Section 29 & Section 30. Every dependency was verified for permissive/zero-cost licensing and Windows compatibility before installation. **No new npm packages were added in Phase 3.**
+Maintained per Section 29 & Section 30. Every dependency was verified for permissive/zero-cost licensing and Windows compatibility before installation. **No new npm packages were added in Phases 3, 4, 4.1, or 5A.** All Phase 5A media header parsers, SVG sanitizer, SRT/VTT engine, and synthetic test fixture generators use pure TypeScript and Node.js built-ins (`node:crypto`, `node:zlib`).
 
 ## Workspace Runtime & Build Dependencies
 - `typescript` (`^5.8.2`) — Apache-2.0
@@ -17,5 +17,6 @@ Maintained per Section 29 & Section 30. Every dependency was verified for permis
 - `lucide-react` (`^0.475.0`) — ISC
 - `vitest` (`^3.1.1`), `supertest` (`^7.0.0`), `tsx` (`^4.19.3`) — MIT
 
-## External Skill Repositories (Reference Policy)
-- Registered third-party GitHub skills are inspected dynamically via `GitHubSkillInspector`, checked against permissive SPDX licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `CC0-1.0`, `Unlicense`, `CC-BY-4.0`), pinned by exact 40-char commit SHA, and blocked from activation if `licenseVerified === false`. See [SKILLS_REGISTRY.md](SKILLS_REGISTRY.md) for Phase 0 audited candidates.
+## External Skill Repositories & Media Assets Policy
+- Registered third-party GitHub skills are inspected dynamically via `GitHubSkillInspector`, checked against permissive SPDX licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `CC0-1.0`, `Unlicense`, `CC-BY-4.0`), pinned by exact 40-char commit SHA, and blocked from activation if `licenseVerified === false`. See [SKILLS_REGISTRY.md](SKILLS_REGISTRY.md).
+- Phase 5A automated test fixtures (`generateSyntheticToneWavFixture`, `generateSyntheticTestPngFixture`, `generateSyntheticTestSvgFixture`) are original code-generated assets (`CC0`, `origin: 'ORIGINAL_FIXTURE'`). External licensed visual assets must supply explicit `license` and SSRF-validated `sourceUrl`.

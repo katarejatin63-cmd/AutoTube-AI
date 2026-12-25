@@ -174,7 +174,35 @@ export async function runWorkerCycle(config: WorkerCycleConfig): Promise<{
     return { heartbeat, processedTaskId: task.id, finalState: done.state };
   }
 
-  // Phase 3-7 pipeline tasks are not yet implemented; fail/block honestly rather than faking completion
+  if (
+    task.triggerSource === 'media_voice_job' ||
+    task.triggerSource === 'media_visual_job' ||
+    task.triggerSource === 'media_subtitle_job'
+  ) {
+    // Phase 5A cloud worker honesty rule: no paid/unverified TTS, image, or ASR provider may execute silently.
+    const { task: blocked } = await workerFetch<{ task: TaskRecord }>(
+      config,
+      `/api/v1/workers/tasks/${task.id}/complete`,
+      {
+        workerId,
+        status: 'BLOCKED',
+        retryable: false,
+        errorInfo:
+          task.triggerSource === 'media_subtitle_job'
+            ? 'No automatic speech transcription (ASR) provider configured on cloud worker; use script-aligned SRT/VTT prep.'
+            : 'No compliant zero-cost TTS/visual generation provider configured on cloud worker.',
+        verificationEvidence: {
+          triggerSource: task.triggerSource,
+          environment,
+          providerConfigured: false,
+          cloudGenerationVerified: false
+        }
+      }
+    );
+    return { heartbeat, processedTaskId: task.id, finalState: blocked.state };
+  }
+
+  // Phase 6-7 pipeline tasks are not yet implemented; block honestly rather than faking completion
   const { task: blocked } = await workerFetch<{ task: TaskRecord }>(
     config,
     `/api/v1/workers/tasks/${task.id}/complete`,

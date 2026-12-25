@@ -2,6 +2,7 @@ import {
   resolveOutputOrigin,
   type AiProviderStateRecord,
   AiUsageRecord,
+  type AudioNormalizationMetadata,
   ChannelBranding,
   ChannelConfigInput,
   ChannelMemoryRecord,
@@ -12,6 +13,15 @@ import {
   ContentCandidateRecord,
   ContentCandidateStatus,
   GenerationHistoryRecord,
+  type MediaAssetOrigin,
+  type MediaAssetRecord,
+  type MediaAssetType,
+  type MediaGenerationHistoryRecord,
+  type MediaJobRecord,
+  type MediaJobState,
+  type MediaJobStateHistoryEntry,
+  type MediaJobType,
+  type MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
   MemoryCorrectionEntry,
@@ -36,6 +46,7 @@ import {
   StorageAssetCategory,
   StoryboardRecord,
   StoryboardScene,
+  type SubtitleFormat,
   TaskEventRecord,
   TaskRecord,
   TaskState,
@@ -663,6 +674,109 @@ export function mapGenerationHistoryRow(row: Record<string, unknown>): Generatio
   };
 }
 
+export function mapMediaAssetRow(row: Record<string, unknown>): MediaAssetRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    projectId: String(row.project_id),
+    scriptVersionId: row.script_version_id ? String(row.script_version_id) : null,
+    storyboardId: row.storyboard_id ? String(row.storyboard_id) : null,
+    sceneId: String(row.scene_id),
+    mediaType: String(row.media_type) as MediaAssetType,
+    assetRole: String(row.asset_role ?? 'scene_asset'),
+    title: String(row.title),
+    storageProvider: String(row.storage_provider),
+    objectKey: String(row.object_key),
+    storageObjectId: row.storage_object_id ? String(row.storage_object_id) : null,
+    mimeType: String(row.mime_type),
+    fileExtension: String(row.file_extension),
+    sizeBytes: Number(row.size_bytes ?? 0),
+    checksumSha256: String(row.checksum_sha256),
+    origin: String(row.origin) as MediaAssetOrigin,
+    providerId: String(row.provider_id),
+    sourceUrl: row.source_url ? String(row.source_url) : null,
+    license: String(row.license),
+    retrievedAt: row.retrieved_at ? toIsoString(row.retrieved_at) : null,
+    language: row.language ? String(row.language) : null,
+    voiceIdentity: row.voice_identity ? String(row.voice_identity) : null,
+    durationMs: row.duration_ms !== null && row.duration_ms !== undefined ? Number(row.duration_ms) : null,
+    sampleRateHz: row.sample_rate_hz !== null && row.sample_rate_hz !== undefined ? Number(row.sample_rate_hz) : null,
+    channels: row.channels !== null && row.channels !== undefined ? Number(row.channels) : null,
+    normalizationMeta: row.normalization_meta_json
+      ? parseJsonColumn<AudioNormalizationMetadata | null>(row.normalization_meta_json, null)
+      : null,
+    width: row.width !== null && row.width !== undefined ? Number(row.width) : null,
+    height: row.height !== null && row.height !== undefined ? Number(row.height) : null,
+    subtitleFormat: row.subtitle_format ? (String(row.subtitle_format) as SubtitleFormat) : null,
+    encoding: row.encoding ? String(row.encoding) : null,
+    cueCount: row.cue_count !== null && row.cue_count !== undefined ? Number(row.cue_count) : null,
+    validationStatus: String(row.validation_status ?? 'pending') as MediaAssetRecord['validationStatus'],
+    validationReport: row.validation_report_json
+      ? parseJsonColumn<MediaValidationReport | null>(row.validation_report_json, null)
+      : null,
+    status: String(row.status ?? 'pending') as MediaAssetRecord['status'],
+    metadata: parseJsonColumn<Record<string, unknown>>(row.metadata_json, {}),
+    expiresAt: row.expires_at ? toIsoString(row.expires_at) : null,
+    deletedAt: row.deleted_at ? toIsoString(row.deleted_at) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapMediaJobRow(row: Record<string, unknown>): MediaJobRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    projectId: String(row.project_id),
+    scriptVersionId: row.script_version_id ? String(row.script_version_id) : null,
+    storyboardId: row.storyboard_id ? String(row.storyboard_id) : null,
+    sceneId: String(row.scene_id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    jobType: String(row.job_type) as MediaJobType,
+    state: String(row.state) as MediaJobState,
+    idempotencyKey: String(row.idempotency_key),
+    providerId: String(row.provider_id),
+    requestedFormat: String(row.requested_format),
+    requestedLanguage: row.requested_language ? String(row.requested_language) : null,
+    inputPayload: parseJsonColumn<Record<string, unknown>>(row.input_payload_json, {}),
+    outputAssetId: row.output_asset_id ? String(row.output_asset_id) : null,
+    retryCount: Number(row.retry_count ?? 0),
+    maxRetries: Number(row.max_retries ?? 3),
+    leaseOwner: row.lease_owner ? String(row.lease_owner) : null,
+    leaseExpiresAt: row.lease_expires_at ? toIsoString(row.lease_expires_at) : null,
+    timeoutSec: Number(row.timeout_sec ?? 600),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    verificationReport: row.verification_report_json
+      ? parseJsonColumn<Record<string, unknown> | null>(row.verification_report_json, null)
+      : null,
+    stateHistory: parseJsonColumn<MediaJobStateHistoryEntry[]>(row.state_history_json, []),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
+export function mapMediaGenerationHistoryRow(row: Record<string, unknown>): MediaGenerationHistoryRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: String(row.channel_id),
+    projectId: String(row.project_id),
+    mediaJobId: row.media_job_id ? String(row.media_job_id) : null,
+    mediaAssetId: row.media_asset_id ? String(row.media_asset_id) : null,
+    operation: String(row.operation),
+    providerId: String(row.provider_id),
+    origin: String(row.origin) as MediaAssetOrigin,
+    status: String(row.status),
+    details: parseJsonColumn<Record<string, unknown>>(row.details_json, {}),
+    errorCode: row.error_code ? String(row.error_code) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    createdAt: toIsoString(row.created_at)
+  };
+}
+
 export const PHASE1_MODULE_STATUSES = [
   {
     module: 'Cloud API & Auth Foundation',
@@ -690,15 +804,21 @@ export const PHASE1_MODULE_STATUSES = [
   },
   {
     module: 'AI Gateway, Research & Script Studio',
-    phase: 'Phase 4',
+    phase: 'Phase 4–4.1',
     status: 'IMPLEMENTED' as const,
-    note: 'Zero-cost AI gateway (Gemini free-tier confirmation + OpenRouter :free allowlist), SSRF-safe URL/RSS research, topic planner, immutable script versions, storyboards & source-overlap claim checks (live AI requires free key).'
+    note: 'Compliance-gated AI gateway (NullFreeAiProvider default, live AI BLOCKED), DNS-pinned SSRF research, immutable script versions & source-overlap claim checks.'
   },
   {
-    module: 'Voice, Visuals & FFmpeg Studio',
-    phase: 'Phase 5–6',
+    module: 'Media Studio (Voice, Visual & Subtitles)',
+    phase: 'Phase 5A',
+    status: 'IMPLEMENTED' as const,
+    note: 'Provider-independent media interfaces, Null TTS/Image/ASR defaults (BLOCKED), magic-byte/SVG security validator, Hindi SRT/VTT prep, storage quotas & worker media jobs.'
+  },
+  {
+    module: 'FFmpeg Video Assembly & QA Gate',
+    phase: 'Phase 6',
     status: 'NOT STARTED' as const,
-    note: 'TTS, visual assets & full cloud FFmpeg video assembly planned for Phases 5–6.'
+    note: 'Full cloud FFmpeg 16:9/9:16 composition templates & QA gate planned for Phase 6.'
   },
   {
     module: 'Publishing & Analytics Intelligence',

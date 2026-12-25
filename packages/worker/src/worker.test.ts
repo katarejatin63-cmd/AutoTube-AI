@@ -125,4 +125,81 @@ describe('@autotube/worker', () => {
     const evidence = (completedBody as unknown as { verificationEvidence: Record<string, unknown> }).verificationEvidence;
     expect((evidence.verificationLevels as Record<string, boolean>).actualVideoRendered).toBe(true);
   }, 30_000);
+
+  it('honestly marks unconfigured media_voice_job tasks as BLOCKED instead of fabricating speech', async () => {
+    let completedBody: Record<string, unknown> | null = null;
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/v1/workers/heartbeat') {
+          res.end(
+            JSON.stringify({
+              worker: {
+                workerId: body.workerId,
+                environment: body.environment,
+                ffmpegVersion: body.ffmpegVersion,
+                capabilities: body.capabilities,
+                status: 'online',
+                lastSeenAt: new Date().toISOString(),
+                startedAt: new Date().toISOString()
+              }
+            })
+          );
+          return;
+        }
+        if (req.url === '/api/v1/workers/lease') {
+          res.end(
+            JSON.stringify({
+              task: {
+                id: 'task-media-voice-1',
+                channelId: null,
+                objective: 'Cloud voice generation',
+                triggerSource: 'media_voice_job',
+                state: 'RUNNING',
+                idempotencyKey: 'mv-1',
+                skillRefs: [],
+                resourceReqs: { requiresFfmpeg: false, maxDurationSec: 60 },
+                permissionState: 'authorized_owner',
+                retryCount: 0,
+                maxRetries: 3,
+                verificationMethod: 'worker_evidence',
+                resultEvidence: null,
+                errorInfo: null,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              }
+            })
+          );
+          return;
+        }
+        if (req.url === '/api/v1/workers/tasks/task-media-voice-1/complete') {
+          completedBody = body;
+          res.end(JSON.stringify({ task: { id: 'task-media-voice-1', state: body.status } }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(srv);
+    const addr = srv.address();
+    if (!addr || typeof addr === 'string') throw new Error('Invalid server address');
+
+    const result = await runWorkerCycle({
+      apiBaseUrl: `http://127.0.0.1:${addr.port}`,
+      workerSecret: 'secret-token',
+      workerId: 'test-worker-media',
+      environment: 'test-env'
+    });
+
+    expect(result.finalState).toBe('BLOCKED');
+    const evidence = (completedBody as unknown as { verificationEvidence: Record<string, unknown> }).verificationEvidence;
+    expect(evidence.providerConfigured).toBe(false);
+    expect(evidence.cloudGenerationVerified).toBe(false);
+  }, 15_000);
 });

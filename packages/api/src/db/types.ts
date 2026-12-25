@@ -1,6 +1,7 @@
 import type {
   AiProviderStateRecord,
   AiUsageRecord,
+  AudioNormalizationMetadata,
   ChannelConfigInput,
   ChannelConfigUpdate,
   ChannelMemoryRecord,
@@ -14,6 +15,15 @@ import type {
   CreateTaskInput,
   DashboardOverviewResponse,
   GenerationHistoryRecord,
+  MediaAssetOrigin,
+  MediaAssetRecord,
+  MediaAssetType,
+  MediaGenerationHistoryRecord,
+  MediaJobRecord,
+  MediaJobState,
+  MediaJobStateHistoryEntry,
+  MediaJobType,
+  MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
   RefreshTokenStatus,
@@ -35,6 +45,7 @@ import type {
   StorageAssetCategory,
   StoryboardRecord,
   StoryboardScene,
+  SubtitleFormat,
   TaskEventRecord,
   TaskRecord,
   TaskState,
@@ -532,6 +543,166 @@ export interface StorageRepository {
     errorMessage?: string | null;
   }): Promise<GenerationHistoryRecord>;
   listGenerationHistory(channelId: string, projectId?: string, limit?: number): Promise<GenerationHistoryRecord[]>;
+
+  // Phase 5A: Voice, Visual Assets, Subtitles & Media Jobs
+  getActiveStorageObjectCount(provider?: string): Promise<number>;
+  createMediaAsset(input: {
+    userId: string;
+    channelId: string;
+    projectId: string;
+    scriptVersionId?: string | null;
+    storyboardId?: string | null;
+    sceneId: string;
+    mediaType: MediaAssetType;
+    assetRole: string;
+    title: string;
+    storageProvider: string;
+    objectKey: string;
+    storageObjectId?: string | null;
+    mimeType: string;
+    fileExtension: string;
+    sizeBytes: number;
+    checksumSha256: string;
+    origin: MediaAssetOrigin;
+    providerId: string;
+    sourceUrl?: string | null;
+    license: string;
+    retrievedAt?: string | null;
+    language?: string | null;
+    voiceIdentity?: string | null;
+    durationMs?: number | null;
+    sampleRateHz?: number | null;
+    channels?: number | null;
+    normalizationMeta?: AudioNormalizationMetadata | null;
+    width?: number | null;
+    height?: number | null;
+    subtitleFormat?: SubtitleFormat | null;
+    encoding?: string | null;
+    cueCount?: number | null;
+    validationStatus: 'pending' | 'valid' | 'invalid';
+    validationReport?: MediaValidationReport | null;
+    status: 'ready' | 'pending' | 'invalid' | 'deleted';
+    metadata?: Record<string, unknown>;
+    expiresAt?: string | null;
+  }): Promise<MediaAssetRecord>;
+  listMediaAssets(
+    userId: string,
+    filters?: { projectId?: string; channelId?: string; mediaType?: MediaAssetType }
+  ): Promise<MediaAssetRecord[]>;
+  getMediaAssetById(userId: string, assetId: string): Promise<MediaAssetRecord | null>;
+  updateMediaAsset(
+    userId: string,
+    assetId: string,
+    updates: {
+      title?: string;
+      sizeBytes?: number;
+      checksumSha256?: string;
+      mimeType?: string;
+      fileExtension?: string;
+      language?: string | null;
+      durationMs?: number | null;
+      subtitleFormat?: SubtitleFormat | null;
+      encoding?: string | null;
+      cueCount?: number | null;
+      validationStatus?: 'pending' | 'valid' | 'invalid';
+      validationReport?: MediaValidationReport | null;
+      status?: 'ready' | 'pending' | 'invalid' | 'deleted';
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<MediaAssetRecord | null>;
+  markMediaAssetDeleted(userId: string, assetId: string, deletedAtIso: string): Promise<boolean>;
+
+  createMediaJob(input: {
+    userId: string;
+    channelId: string;
+    projectId: string;
+    scriptVersionId?: string | null;
+    storyboardId?: string | null;
+    sceneId: string;
+    taskId?: string | null;
+    jobType: MediaJobType;
+    state: MediaJobState;
+    idempotencyKey: string;
+    providerId: string;
+    requestedFormat: string;
+    requestedLanguage?: string | null;
+    inputPayload?: Record<string, unknown>;
+    maxRetries?: number;
+    timeoutSec?: number;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    stateHistory?: MediaJobStateHistoryEntry[];
+  }): Promise<{ job: MediaJobRecord; created: boolean }>;
+  listMediaJobs(
+    userId: string,
+    filters?: { projectId?: string; state?: MediaJobState }
+  ): Promise<MediaJobRecord[]>;
+  getMediaJobById(userId: string, jobId: string): Promise<MediaJobRecord | null>;
+  getMediaJobByIdInternal(jobId: string): Promise<MediaJobRecord | null>;
+  transitionMediaJob(
+    userId: string,
+    jobId: string,
+    nextState: MediaJobState,
+    options: {
+      actor: string;
+      note?: string;
+      outputAssetId?: string | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      incrementRetry?: boolean;
+      verificationReport?: Record<string, unknown> | null;
+    }
+  ): Promise<MediaJobRecord | null>;
+  reclaimExpiredMediaJobLeases(): Promise<number>;
+  claimNextQueuedMediaJob(workerId: string, leaseSeconds: number): Promise<MediaJobRecord | null>;
+  renewMediaJobLease(
+    jobId: string,
+    workerId: string,
+    leaseSeconds: number,
+    progressNote?: string
+  ): Promise<
+    | { status: 'updated'; job: MediaJobRecord }
+    | { status: 'not_found' }
+    | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'invalid_state'; currentState: MediaJobState }
+  >;
+  completeLeasedMediaJob(
+    jobId: string,
+    workerId: string,
+    targetState: 'READY' | 'FAILED' | 'BLOCKED',
+    options: {
+      outputAssetId?: string | null;
+      retryable: boolean;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      verificationReport: Record<string, unknown>;
+    }
+  ): Promise<
+    | { status: 'updated'; job: MediaJobRecord }
+    | { status: 'not_found' }
+    | { status: 'lease_ownership_mismatch'; currentOwner: string | null }
+    | { status: 'invalid_state'; currentState: MediaJobState }
+    | { status: 'missing_valid_output' }
+  >;
+
+  recordMediaGenerationHistory(input: {
+    userId: string;
+    channelId: string;
+    projectId: string;
+    mediaJobId?: string | null;
+    mediaAssetId?: string | null;
+    operation: string;
+    providerId: string;
+    origin: MediaAssetOrigin;
+    status: string;
+    details?: Record<string, unknown>;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  }): Promise<MediaGenerationHistoryRecord>;
+  listMediaGenerationHistory(
+    userId: string,
+    filters?: { channelId?: string; projectId?: string; limit?: number }
+  ): Promise<MediaGenerationHistoryRecord[]>;
 
   getTaskEvents(taskId: string): Promise<TaskEventRecord[]>;
   getOverviewForUser(userId: string): Promise<DashboardOverviewResponse>;

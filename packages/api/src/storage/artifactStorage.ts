@@ -13,7 +13,10 @@ export const DEFAULT_CATEGORY_TTL_HOURS: Record<StorageAssetCategory, number> = 
   temp_asset: 24,
   rendered_video: 24 * 7,
   video_preview: 24 * 14,
-  thumbnail: 24 * 30
+  thumbnail: 24 * 30,
+  audio_asset: 24 * 14,
+  visual_asset: 24 * 30,
+  subtitle_asset: 24 * 30
 };
 
 export interface PutArtifactInput {

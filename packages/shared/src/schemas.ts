@@ -191,7 +191,17 @@ export const ChannelConfigUpdateSchema = ChannelConfigInputSchema.partial();
 export const CreateTaskSchema = z.object({
   channelId: z.string().uuid().nullable().optional(),
   objective: z.string().trim().min(3).max(500),
-  triggerSource: z.enum(['manual', 'scheduler', 'system_probe', 'synthetic_ffmpeg_test']).default('manual'),
+  triggerSource: z
+    .enum([
+      'manual',
+      'scheduler',
+      'system_probe',
+      'synthetic_ffmpeg_test',
+      'media_voice_job',
+      'media_visual_job',
+      'media_subtitle_job'
+    ])
+    .default('manual'),
   idempotencyKey: z.string().trim().min(4).max(128),
   skillRefs: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
   resourceReqs: z
@@ -206,7 +216,10 @@ export const StorageCategorySchema = z.enum([
   'temp_asset',
   'rendered_video',
   'video_preview',
-  'thumbnail'
+  'thumbnail',
+  'audio_asset',
+  'visual_asset',
+  'subtitle_asset'
 ]);
 export type StorageAssetCategory = z.infer<typeof StorageCategorySchema>;
 

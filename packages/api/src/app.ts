@@ -13,6 +13,7 @@ import { createAuthRouter } from './routes/auth.js';
 import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { createContentRouter } from './routes/content.js';
+import { createMediaRouter } from './routes/media.js';
 import { asyncRoute } from './routes/helpers.js';
 import { createSchedulerRouter } from './routes/scheduler.js';
 import { createShieldRouter } from './routes/shield.js';
@@ -20,6 +21,8 @@ import { createSkillsRouter } from './routes/skills.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { createWorkersRouter } from './routes/workers.js';
 import { createYoutubeRouter } from './routes/youtube.js';
+import type { MediaProviderRegistry } from './media/providers.js';
+import { createArtifactStorageAdapter, type ArtifactStorageAdapter } from './storage/artifactStorage.js';
 import type { SkillFetchLike } from './skills/githubSkillInspector.js';
 import { StructuredLogger } from './security/logger.js';
 import {
@@ -51,6 +54,8 @@ export interface CreateAppOptions {
   aiProvider?: AiInferenceProvider;
   aiProviders?: AiInferenceProvider[];
   aiSleepImpl?: (ms: number) => Promise<void>;
+  artifactStorage?: ArtifactStorageAdapter;
+  mediaProviders?: MediaProviderRegistry;
 }
 
 export function createApp({
@@ -64,7 +69,9 @@ export function createApp({
   aiFetchImpl,
   aiProvider,
   aiProviders,
-  aiSleepImpl
+  aiSleepImpl,
+  artifactStorage,
+  mediaProviders
 }: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
@@ -110,7 +117,15 @@ export function createApp({
     })
   );
 
-  app.use(express.json({ limit: '100kb' }));
+  const defaultJsonParser = express.json({ limit: '100kb' });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    // Allow route-scoped 7 MB limit strictly for authenticated media upload; keep all other endpoints at 100 KB.
+    if (req.path === '/api/v1/media/assets/upload') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   const { globalLimiter, authLimiter } = createShieldRateLimiters(config, repo, logger);
   app.use('/api/', globalLimiter);
@@ -153,6 +168,17 @@ export function createApp({
       gateway: aiGateway,
       researchFetchImpl,
       researchDnsLookupImpl
+    })
+  );
+  const storageAdapter = artifactStorage ?? createArtifactStorageAdapter(config, repo);
+  app.use(
+    '/api/v1/media',
+    createMediaRouter({
+      config,
+      repo,
+      logger,
+      storage: storageAdapter,
+      providers: mediaProviders
     })
   );
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));

@@ -2,6 +2,9 @@ import { Router } from 'express';
 import {
   WorkerHeartbeatSchema,
   WorkerLeaseRequestSchema,
+  WorkerMediaJobCompleteSchema,
+  WorkerMediaJobHeartbeatSchema,
+  WorkerMediaJobLeaseSchema,
   WorkerTaskCompletionSchema,
   WorkerTaskHeartbeatSchema
 } from '@autotube/shared';
@@ -146,6 +149,102 @@ export function createWorkersRouter(
       }
 
       res.json({ task: outcome.task });
+    })
+  );
+
+  // Phase 5A: Worker Media Job Lease, Heartbeat & Completion
+  router.post(
+    '/media-jobs/lease',
+    workerAuth,
+    asyncRoute(async (req, res) => {
+      const payload = parseBody(WorkerMediaJobLeaseSchema, req.body, res);
+      if (!payload) return;
+      await repo.reclaimExpiredMediaJobLeases();
+      const job = await repo.claimNextQueuedMediaJob(payload.workerId, payload.leaseSeconds);
+      res.json({ job });
+    })
+  );
+
+  router.post(
+    '/media-jobs/:id/heartbeat',
+    workerAuth,
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
+      const payload = parseBody(WorkerMediaJobHeartbeatSchema, req.body, res);
+      if (!payload) return;
+      const outcome = await repo.renewMediaJobLease(
+        String(req.params.id),
+        payload.workerId,
+        payload.leaseSeconds,
+        payload.progressNote
+      );
+      if (outcome.status === 'not_found') {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Media job not found' });
+        return;
+      }
+      if (outcome.status === 'lease_ownership_mismatch') {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'UNAUTHORIZED_LEASE_MUTATION',
+          severity: 'high',
+          source: 'worker_media_lease_heartbeat',
+          ipAddress: req.ip ?? null,
+          details: { jobId: String(req.params.id), workerId: payload.workerId, currentOwner: outcome.currentOwner }
+        });
+        res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active media lease' });
+        return;
+      }
+      if (outcome.status === 'invalid_state') {
+        res.status(409).json({ error: 'INVALID_STATE', message: `Cannot renew lease in state ${outcome.currentState}` });
+        return;
+      }
+      res.json({ job: outcome.job });
+    })
+  );
+
+  router.post(
+    '/media-jobs/:id/complete',
+    workerAuth,
+    asyncRoute(async (req: AuthenticatedRequest, res) => {
+      const payload = parseBody(WorkerMediaJobCompleteSchema, req.body, res);
+      if (!payload) return;
+      const outcome = await repo.completeLeasedMediaJob(
+        String(req.params.id),
+        payload.workerId,
+        payload.state,
+        {
+          outputAssetId: payload.outputAssetId ?? null,
+          retryable: payload.retryable,
+          errorCode: payload.errorCode ?? null,
+          errorMessage: payload.errorMessage ?? null,
+          verificationReport: payload.verificationReport
+        }
+      );
+      if (outcome.status === 'not_found') {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Media job not found' });
+        return;
+      }
+      if (outcome.status === 'lease_ownership_mismatch') {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'UNAUTHORIZED_LEASE_MUTATION',
+          severity: 'high',
+          source: 'worker_media_lease_complete',
+          ipAddress: req.ip ?? null,
+          details: { jobId: String(req.params.id), workerId: payload.workerId, currentOwner: outcome.currentOwner }
+        });
+        res.status(403).json({ error: 'LEASE_OWNERSHIP_MISMATCH', message: 'Worker does not own active media lease' });
+        return;
+      }
+      if (outcome.status === 'missing_valid_output') {
+        res.status(400).json({
+          error: 'MISSING_VALID_OUTPUT',
+          message: 'Media job cannot be marked READY without an existing validated outputAssetId'
+        });
+        return;
+      }
+      if (outcome.status === 'invalid_state') {
+        res.status(409).json({ error: 'INVALID_STATE', message: `Cannot complete media job in state ${outcome.currentState}` });
+        return;
+      }
+      res.json({ job: outcome.job });
     })
   );
 

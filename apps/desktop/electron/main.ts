@@ -195,6 +195,34 @@ app.whenReady().then(() => {
     }
   );
 
+  ipcMain.handle(
+    'desktop:api-request-binary',
+    async (_event, args: { path: string }) => {
+      if (!args.path.startsWith('/api/v1/media/assets/') || !args.path.endsWith('/content')) {
+        throw new Error('Binary fetch restricted strictly to authenticated media asset content endpoints');
+      }
+      const state = readDesktopState();
+      const base = validateApiUrl(state.apiBaseUrl);
+      const targetUrl = `${base}${args.path}`;
+      const headers: Record<string, string> = {};
+      const token = readStoredToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const response = await net.fetch(targetUrl, { method: 'GET', headers });
+      const arrayBuf = await response.arrayBuffer();
+      if (arrayBuf.byteLength > 6 * 1024 * 1024) {
+        throw new Error('Preview asset exceeds 6 MB desktop safety limit');
+      }
+      return {
+        ok: response.ok,
+        status: response.status,
+        contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+        base64: Buffer.from(arrayBuf).toString('base64')
+      };
+    }
+  );
+
   const win = createMainWindow();
 
   if (process.env.AUTOTUBE_ELECTRON_SMOKE === '1') {

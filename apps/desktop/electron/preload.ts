@@ -23,5 +23,9 @@ contextBridge.exposeInMainWorld('autotubeDesktop', {
   openExternalOAuth: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('desktop:open-external-oauth', url),
   apiRequest: (args: DesktopApiRequestArgs): Promise<DesktopApiResponse> =>
-    ipcRenderer.invoke('desktop:api-request', args)
+    ipcRenderer.invoke('desktop:api-request', args),
+  apiRequestBinary: (args: {
+    path: string;
+  }): Promise<{ ok: boolean; status: number; contentType: string; base64: string }> =>
+    ipcRenderer.invoke('desktop:api-request-binary', args)
 });

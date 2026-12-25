@@ -32,6 +32,9 @@ export interface DesktopBridge {
     includeAuth?: boolean;
     headers?: Record<string, string>;
   }) => Promise<{ ok: boolean; status: number; data: unknown }>;
+  apiRequestBinary?: (args: {
+    path: string;
+  }) => Promise<{ ok: boolean; status: number; contentType: string; base64: string }>;
 }
 
 declare global {

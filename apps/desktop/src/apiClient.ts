@@ -10,6 +10,12 @@ import type {
   DashboardOverviewResponse,
   GenerationHistoryRecord,
   HealthStatusResponse,
+  MediaAssetRecord,
+  MediaAssetType,
+  MediaGenerationHistoryRecord,
+  MediaJobRecord,
+  MediaProviderDescriptor,
+  MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
   ResearchSessionRecord,
@@ -19,7 +25,10 @@ import type {
   SkillCategory,
   SkillExecutionRecord,
   SkillRecord,
+  StorageUsageSummary,
   StoryboardRecord,
+  SubtitleFormat,
+  SubtitleValidationReport,
   TaskRecord,
   TopicIdeaRecord,
   TopicIdeaStatus,
@@ -555,5 +564,172 @@ export const apiClient = {
   ) => request<{ claim: ClaimVerificationRecord }>('PATCH', `/api/v1/content/projects/${projectId}/claims/${claimId}`, payload),
 
   listGenerationHistory: (channelId: string) =>
-    request<{ history: GenerationHistoryRecord[] }>('GET', `/api/v1/content/${channelId}/history`)
+    request<{ history: GenerationHistoryRecord[] }>('GET', `/api/v1/content/${channelId}/history`),
+
+  // Phase 5A: Media Studio (Voice, Visual, Subtitles, Jobs & Storage)
+  listMediaProviders: () =>
+    request<{
+      providers: MediaProviderDescriptor[];
+      storage: StorageUsageSummary;
+      policy: Record<string, unknown>;
+    }>('GET', '/api/v1/media/providers'),
+
+  getStorageSummary: () => request<{ storage: StorageUsageSummary }>('GET', '/api/v1/media/storage/summary'),
+
+  runStorageCleanup: () =>
+    request<{ cleanup: { scanned: number; deleted: number; errors: string[] }; storage: StorageUsageSummary }>(
+      'POST',
+      '/api/v1/media/storage/cleanup',
+      {}
+    ),
+
+  listMediaAssets: (filters?: { projectId?: string; channelId?: string; mediaType?: MediaAssetType }) => {
+    const qs = new URLSearchParams();
+    if (filters?.projectId) qs.set('projectId', filters.projectId);
+    if (filters?.channelId) qs.set('channelId', filters.channelId);
+    if (filters?.mediaType) qs.set('mediaType', filters.mediaType);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ assets: MediaAssetRecord[] }>('GET', `/api/v1/media/assets${suffix}`);
+  },
+
+  deleteMediaAsset: (assetId: string) => request<{ ok: boolean }>('DELETE', `/api/v1/media/assets/${assetId}`),
+
+  uploadMediaAsset: (payload: {
+    projectId: string;
+    scriptVersionId?: string | null;
+    storyboardId?: string | null;
+    sceneId: string;
+    mediaType: MediaAssetType;
+    assetRole: string;
+    title: string;
+    filename: string;
+    declaredMimeType: string;
+    contentBase64: string;
+    origin: 'OWNER_UPLOADED' | 'ORIGINAL_FIXTURE' | 'EXTERNAL_LICENSED';
+    sourceUrl?: string | null;
+    license: string;
+    language?: string | null;
+    voiceIdentity?: string | null;
+  }) =>
+    request<{ asset: MediaAssetRecord; validationReport: MediaValidationReport }>(
+      'POST',
+      '/api/v1/media/assets/upload',
+      payload
+    ),
+
+  requestVoiceGeneration: (payload: {
+    projectId: string;
+    scriptVersionId?: string | null;
+    storyboardId?: string | null;
+    sceneId: string;
+    narrationText: string;
+    language: string;
+    voiceIdentity?: string;
+    format: 'wav' | 'mp3';
+    idempotencyKey: string;
+    fixtureMode?: boolean;
+  }) =>
+    request<{ job: MediaJobRecord; asset?: MediaAssetRecord; origin: string; deduplicated?: boolean }>(
+      'POST',
+      '/api/v1/media/voice/requests',
+      payload
+    ),
+
+  requestVisualGeneration: (payload: {
+    projectId: string;
+    storyboardId?: string | null;
+    sceneId: string;
+    prompt: string;
+    assetRole: 'illustration' | 'diagram' | 'chart' | 'background' | 'text_card' | 'thumbnail_source';
+    format: 'png' | 'jpeg' | 'webp' | 'svg';
+    idempotencyKey: string;
+    fixtureMode?: boolean;
+  }) =>
+    request<{ job: MediaJobRecord; asset?: MediaAssetRecord; origin: string; deduplicated?: boolean }>(
+      'POST',
+      '/api/v1/media/visual/requests',
+      payload
+    ),
+
+  prepareSubtitles: (payload: {
+    projectId: string;
+    scriptVersionId?: string | null;
+    storyboardId?: string | null;
+    sceneId: string;
+    title: string;
+    format: SubtitleFormat;
+    language: string;
+    origin: 'OWNER_UPLOADED' | 'ORIGINAL_FIXTURE';
+    narrationDurationMs?: number;
+    rawContent?: string;
+    useStoryboardScenes?: boolean;
+    license?: string;
+  }) =>
+    request<{
+      asset: MediaAssetRecord;
+      content: string;
+      validationReport: MediaValidationReport;
+      asrPerformed: boolean;
+    }>('POST', '/api/v1/media/subtitles/prepare', payload),
+
+  updateSubtitleAsset: (
+    assetId: string,
+    payload: { title?: string; format?: SubtitleFormat; language?: string; rawContent: string; narrationDurationMs?: number }
+  ) =>
+    request<{ asset: MediaAssetRecord; content: string; validationReport: SubtitleValidationReport }>(
+      'PATCH',
+      `/api/v1/media/subtitles/${assetId}`,
+      payload
+    ),
+
+  listMediaJobs: (projectId?: string) =>
+    request<{ jobs: MediaJobRecord[] }>('GET', `/api/v1/media/jobs${projectId ? `?projectId=${projectId}` : ''}`),
+
+  cancelMediaJob: (jobId: string) =>
+    request<{ job: MediaJobRecord }>('POST', `/api/v1/media/jobs/${jobId}/cancel`, {}),
+
+  retryMediaJob: (jobId: string) =>
+    request<{ job: MediaJobRecord }>('POST', `/api/v1/media/jobs/${jobId}/retry`, {}),
+
+  listMediaHistory: (projectId?: string) =>
+    request<{ history: MediaGenerationHistoryRecord[] }>(
+      'GET',
+      `/api/v1/media/history${projectId ? `?projectId=${projectId}` : ''}`
+    ),
+
+  async fetchMediaAssetContent(assetId: string): Promise<{ mimeType: string; bytes: Uint8Array; text: string }> {
+    const apiPath = `/api/v1/media/assets/${assetId}/content`;
+    if (window.autotubeDesktop?.apiRequestBinary) {
+      const resp = await window.autotubeDesktop.apiRequestBinary({ path: apiPath });
+      if (!resp.ok) {
+        throw new ApiClientError(resp.status, 'MEDIA_FETCH_FAILED', `Failed to load media preview (${resp.status})`);
+      }
+      const binaryStr = atob(resp.base64);
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      return {
+        mimeType: resp.contentType,
+        bytes,
+        text: new TextDecoder('utf-8').decode(bytes)
+      };
+    }
+
+    const base = await getApiBaseUrl();
+    const token = localStorage.getItem(BROWSER_TOKEN_KEY);
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${base}${apiPath}`, { headers });
+    if (!res.ok) {
+      throw new ApiClientError(res.status, 'MEDIA_FETCH_FAILED', `Failed to load media preview (${res.status})`);
+    }
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    return {
+      mimeType: res.headers.get('content-type') ?? 'application/octet-stream',
+      bytes,
+      text: new TextDecoder('utf-8').decode(bytes)
+    };
+  }
 };
