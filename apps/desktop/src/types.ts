@@ -11,6 +11,7 @@ export type NavSection =
   | 'analytics'
   | 'skills'
   | 'shield'
+  | 'privacy'
   | 'settings';
 
 export interface DesktopBridge {
@@ -26,6 +27,7 @@ export interface DesktopBridge {
     appVersion: string;
   }>;
   openExternalOAuth: (url: string) => Promise<{ ok: boolean }>;
+  openExternalPolicyUrl?: (url: string) => Promise<{ ok: boolean }>;
   apiRequest: (args: {
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     path: string;

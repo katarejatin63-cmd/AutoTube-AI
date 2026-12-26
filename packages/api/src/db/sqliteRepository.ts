@@ -20,11 +20,13 @@ import {
   type ClaimVerificationRecord,
   type ClaimVerificationStatus,
   type ConnectionStatus,
+  type ConsentAcceptanceInput,
   type ContentCandidateRecord,
   type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type DataDeletionCategory,
   type FfprobeQaReport,
   type GenerationHistoryRecord,
   type MediaAssetOrigin,
@@ -38,6 +40,7 @@ import {
   type MediaValidationReport,
   type MemoryCategory,
   type MemoryConfirmationStatus,
+  type PrivacyInventorySummary,
   type PublicationScheduleState,
   type RefreshTokenStatus,
   type RenderFormat,
@@ -71,6 +74,7 @@ import {
   type TopicIdeaRecord,
   type TopicIdeaStatus,
   type UploadJobState,
+  type UserConsentRecord,
   type UserSummary,
   type VideoFormat,
   type VideoProjectRecord,
@@ -85,7 +89,9 @@ import {
 import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  computeUploadApprovalSnapshotHash,
   mapAiProviderStateRow,
+  mapUserConsentRow,
   mapAiUsageRow,
   mapChannelMemoryRow,
   mapChannelRow,
@@ -692,6 +698,9 @@ CREATE TABLE IF NOT EXISTS youtube_upload_jobs (
   metadata_revision INTEGER NOT NULL DEFAULT 1,
   approved_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   approved_at TEXT,
+  approval_snapshot_hash TEXT,
+  approval_token_hash TEXT,
+  approval_token_used_at TEXT,
   youtube_video_id TEXT,
   resumable_session_encrypted TEXT,
   bytes_uploaded INTEGER NOT NULL DEFAULT 0,
@@ -758,6 +767,43 @@ CREATE TABLE IF NOT EXISTS youtube_upload_events (
   details_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS analytics (
+  id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  youtube_video_id TEXT NOT NULL,
+  views INTEGER NOT NULL DEFAULT 0,
+  watch_time_hours REAL NOT NULL DEFAULT 0,
+  ctr REAL,
+  avg_view_duration_sec REAL,
+  subscribers_gained INTEGER NOT NULL DEFAULT 0,
+  likes INTEGER NOT NULL DEFAULT 0,
+  comments INTEGER NOT NULL DEFAULT 0,
+  recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_consent_records (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT REFERENCES youtube_channels(id) ON DELETE CASCADE,
+  policy_version TEXT NOT NULL,
+  youtube_tos_accepted INTEGER NOT NULL DEFAULT 0,
+  google_privacy_accepted INTEGER NOT NULL DEFAULT 0,
+  app_privacy_accepted INTEGER NOT NULL DEFAULT 0,
+  data_scope_acknowledged INTEGER NOT NULL DEFAULT 0,
+  single_owner_personal_app_acknowledged INTEGER NOT NULL DEFAULT 0,
+  requested_scopes_json TEXT NOT NULL DEFAULT '[]',
+  upload_permission_granted INTEGER NOT NULL DEFAULT 0,
+  publishing_mode TEXT NOT NULL DEFAULT 'approval',
+  default_visibility TEXT NOT NULL DEFAULT 'private',
+  scheduled_publishing_acknowledged INTEGER NOT NULL DEFAULT 1,
+  retention_days INTEGER NOT NULL DEFAULT 90,
+  consent_history_json TEXT NOT NULL DEFAULT '[]',
+  consented_at TEXT NOT NULL,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 export class SqliteDevRepository implements StorageRepository {
@@ -822,6 +868,17 @@ export class SqliteDevRepository implements StorageRepository {
     const autoCols = this.db.prepare(`PRAGMA table_info(automation_settings)`).all() as Array<{ name: string }>;
     if (!new Set(autoCols.map((c) => c.name)).has('autopilot_policy_json')) {
       this.db.exec(`ALTER TABLE automation_settings ADD COLUMN autopilot_policy_json TEXT NOT NULL DEFAULT '{}'`);
+    }
+    const uploadCols = this.db.prepare(`PRAGMA table_info(youtube_upload_jobs)`).all() as Array<{ name: string }>;
+    const existingUploadCols = new Set(uploadCols.map((c) => c.name));
+    if (!existingUploadCols.has('approval_snapshot_hash')) {
+      this.db.exec(`ALTER TABLE youtube_upload_jobs ADD COLUMN approval_snapshot_hash TEXT`);
+    }
+    if (!existingUploadCols.has('approval_token_hash')) {
+      this.db.exec(`ALTER TABLE youtube_upload_jobs ADD COLUMN approval_token_hash TEXT`);
+    }
+    if (!existingUploadCols.has('approval_token_used_at')) {
+      this.db.exec(`ALTER TABLE youtube_upload_jobs ADD COLUMN approval_token_used_at TEXT`);
     }
   }
 
@@ -4177,11 +4234,39 @@ export class SqliteDevRepository implements StorageRepository {
     const existing = await this.getYoutubeUploadJobById(userId, jobId);
     if (!existing) return null;
     const now = new Date().toISOString();
+    const hadApproval = Boolean(existing.approvedAt || existing.approvedByUserId || existing.approvalSnapshotHash);
+    const revertToWaiting =
+      existing.publishingMode === 'approval' &&
+      !existing.youtubeVideoId &&
+      (existing.state === 'QUEUED' ||
+        existing.state === 'VALIDATING' ||
+        existing.state === 'AUTHORIZING' ||
+        existing.state === 'UPLOAD_INTERRUPTED' ||
+        existing.state === 'UPLOAD_RESUMING');
+    const nextState: UploadJobState = revertToWaiting ? 'WAITING_FOR_APPROVAL' : existing.state;
+    const nextHistory: YoutubeUploadJobRecord['stateHistory'] = revertToWaiting
+      ? [
+          ...existing.stateHistory,
+          {
+            from: existing.state,
+            to: 'WAITING_FOR_APPROVAL',
+            at: now,
+            actor: userId,
+            note: 'Previous approval invalidated due to material metadata update'
+          }
+        ]
+      : existing.stateHistory;
+
     this.getDb()
       .prepare(
         `UPDATE youtube_upload_jobs SET
            metadata_json = ?, metadata_revision = metadata_revision + 1, thumbnail_asset_id = ?,
-           privacy_status = ?, scheduled_publish_at = ?, timezone = ?, updated_at = ?
+           privacy_status = ?, scheduled_publish_at = ?, timezone = ?,
+           approved_by_user_id = NULL, approved_at = NULL,
+           approval_snapshot_hash = NULL, approval_token_hash = NULL, approval_token_used_at = NULL,
+           state = ?, worker_id = CASE WHEN ? = 1 THEN NULL ELSE worker_id END,
+           lease_expires_at = CASE WHEN ? = 1 THEN NULL ELSE lease_expires_at END,
+           state_history_json = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`
       )
       .run(
@@ -4190,6 +4275,10 @@ export class SqliteDevRepository implements StorageRepository {
         metadata.privacyStatus,
         metadata.publishAt ?? null,
         metadata.timezone,
+        nextState,
+        revertToWaiting ? 1 : 0,
+        revertToWaiting ? 1 : 0,
+        JSON.stringify(nextHistory),
         now,
         jobId,
         userId
@@ -4203,10 +4292,12 @@ export class SqliteDevRepository implements StorageRepository {
         crypto.randomUUID(),
         jobId,
         existing.state,
-        existing.state,
+        nextState,
         userId,
-        `Updated metadata revision ${existing.metadataRevision + 1}`,
-        JSON.stringify({ updatedAt: now, revision: existing.metadataRevision + 1 }),
+        hadApproval || revertToWaiting
+          ? `Updated metadata revision ${existing.metadataRevision + 1}; prior approval invalidated`
+          : `Updated metadata revision ${existing.metadataRevision + 1}`,
+        JSON.stringify({ updatedAt: now, revision: existing.metadataRevision + 1, approvalInvalidated: hadApproval || revertToWaiting }),
         now
       );
     return this.getYoutubeUploadJobById(userId, jobId);
@@ -4216,29 +4307,105 @@ export class SqliteDevRepository implements StorageRepository {
     userId: string,
     jobId: string,
     approvedAtIso: string
-  ): Promise<YoutubeUploadJobRecord | null> {
+  ): Promise<{ job: YoutubeUploadJobRecord; approvalToken: string } | null> {
     const existing = await this.getYoutubeUploadJobById(userId, jobId);
     if (!existing) return null;
     assertValidUploadJobTransition(existing.state, 'QUEUED');
+    const approvalToken = crypto.randomBytes(24).toString('base64url');
+    const approvalTokenHash = crypto.createHash('sha256').update(approvalToken, 'utf8').digest('hex');
+    const approvalSnapshotHash = computeUploadApprovalSnapshotHash({
+      channelId: existing.channelId,
+      verifiedYoutubeChannelId: existing.verifiedYoutubeChannelId,
+      renderJobId: existing.renderJobId,
+      outputAssetId: existing.outputAssetId,
+      thumbnailAssetId: existing.thumbnailAssetId,
+      metadata: existing.metadata
+    });
     const history: YoutubeUploadJobRecord['stateHistory'] = [
       ...existing.stateHistory,
-      { from: existing.state, to: 'QUEUED', at: approvedAtIso, actor: userId, note: 'Owner approved upload' }
+      { from: existing.state, to: 'QUEUED', at: approvedAtIso, actor: userId, note: 'Owner approved exact upload snapshot' }
     ];
     this.getDb()
       .prepare(
         `UPDATE youtube_upload_jobs SET
-           state = 'QUEUED', approved_by_user_id = ?, approved_at = ?, paused = 0,
-           error_code = NULL, error_message = NULL, state_history_json = ?, updated_at = ?
+           state = 'QUEUED', approved_by_user_id = ?, approved_at = ?,
+           approval_snapshot_hash = ?, approval_token_hash = ?, approval_token_used_at = NULL,
+           paused = 0, error_code = NULL, error_message = NULL, state_history_json = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`
       )
-      .run(userId, approvedAtIso, JSON.stringify(history), approvedAtIso, jobId, userId);
+      .run(
+        userId,
+        approvedAtIso,
+        approvalSnapshotHash,
+        approvalTokenHash,
+        JSON.stringify(history),
+        approvedAtIso,
+        jobId,
+        userId
+      );
     this.getDb()
       .prepare(
         `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json, created_at)
-         VALUES (?, ?, ?, 'QUEUED', ?, 'Owner approved upload', '{}', ?)`
+         VALUES (?, ?, ?, 'QUEUED', ?, 'Owner approved upload snapshot', ?, ?)`
       )
-      .run(crypto.randomUUID(), jobId, existing.state, userId, approvedAtIso);
-    return this.getYoutubeUploadJobById(userId, jobId);
+      .run(
+        crypto.randomUUID(),
+        jobId,
+        existing.state,
+        userId,
+        JSON.stringify({ approvalSnapshotHash, metadataRevision: existing.metadataRevision }),
+        approvedAtIso
+      );
+    const updated = await this.getYoutubeUploadJobById(userId, jobId);
+    return updated ? { job: updated, approvalToken } : null;
+  }
+
+  async verifyAndConsumeYoutubeUploadApprovalToken(
+    userId: string,
+    jobId: string,
+    options: { approvalToken?: string; consume: boolean }
+  ): Promise<{ status: 'ok' | 'invalid_token' | 'replayed' | 'missing' }> {
+    const row = this.getDb()
+      .prepare(
+        `SELECT approval_token_hash, approval_token_used_at, resumable_session_encrypted, state
+         FROM youtube_upload_jobs WHERE id = ? AND user_id = ?`
+      )
+      .get(jobId, userId) as
+      | {
+          approval_token_hash: string | null;
+          approval_token_used_at: string | null;
+          resumable_session_encrypted: string | null;
+          state: string;
+        }
+      | undefined;
+    if (!row || !row.approval_token_hash) {
+      return { status: 'missing' };
+    }
+    if (options.approvalToken) {
+      const providedHash = crypto.createHash('sha256').update(options.approvalToken, 'utf8').digest('hex');
+      const expectedBuf = Buffer.from(row.approval_token_hash, 'hex');
+      const providedBuf = Buffer.from(providedHash, 'hex');
+      if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+        return { status: 'invalid_token' };
+      }
+      if (row.approval_token_used_at) {
+        return { status: 'replayed' };
+      }
+    } else if (row.approval_token_used_at) {
+      const isLegitResume =
+        Boolean(row.resumable_session_encrypted) &&
+        (row.state === 'UPLOAD_INTERRUPTED' || row.state === 'UPLOAD_RESUMING');
+      if (!isLegitResume) {
+        return { status: 'replayed' };
+      }
+    }
+    if (options.consume && !row.approval_token_used_at) {
+      const now = new Date().toISOString();
+      this.getDb()
+        .prepare(`UPDATE youtube_upload_jobs SET approval_token_used_at = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
+        .run(now, now, jobId, userId);
+    }
+    return { status: 'ok' };
   }
 
   async transitionYoutubeUploadJob(
@@ -4517,5 +4684,357 @@ export class SqliteDevRepository implements StorageRepository {
       .prepare(`SELECT * FROM youtube_publication_schedules WHERE upload_job_id = ?`)
       .get(uploadJobId) as Record<string, unknown> | undefined;
     return row ? mapYoutubePublicationScheduleRow(row) : null;
+  }
+
+  async getUserConsentRecord(userId: string, channelId?: string | null): Promise<UserConsentRecord | null> {
+    const db = this.getDb();
+    if (channelId) {
+      const exact = db
+        .prepare(`SELECT * FROM user_consent_records WHERE user_id = ? AND channel_id = ? ORDER BY updated_at DESC LIMIT 1`)
+        .get(userId, channelId) as Record<string, unknown> | undefined;
+      if (exact) return mapUserConsentRow(exact);
+    }
+    const globalRow = db
+      .prepare(`SELECT * FROM user_consent_records WHERE user_id = ? AND channel_id IS NULL ORDER BY updated_at DESC LIMIT 1`)
+      .get(userId) as Record<string, unknown> | undefined;
+    if (globalRow) return mapUserConsentRow(globalRow);
+    const anyRow = db
+      .prepare(`SELECT * FROM user_consent_records WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1`)
+      .get(userId) as Record<string, unknown> | undefined;
+    return anyRow ? mapUserConsentRow(anyRow) : null;
+  }
+
+  async upsertUserConsentRecord(
+    userId: string,
+    input: ConsentAcceptanceInput & { policyVersion: string }
+  ): Promise<UserConsentRecord> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    const existingRow = input.channelId
+      ? (db
+          .prepare(`SELECT * FROM user_consent_records WHERE user_id = ? AND channel_id = ? LIMIT 1`)
+          .get(userId, input.channelId) as Record<string, unknown> | undefined)
+      : (db
+          .prepare(`SELECT * FROM user_consent_records WHERE user_id = ? AND channel_id IS NULL LIMIT 1`)
+          .get(userId) as Record<string, unknown> | undefined);
+
+    const historyEntry = {
+      policyVersion: input.policyVersion,
+      consentedAt: now,
+      requestedScopes: input.requestedScopes,
+      uploadPermissionGranted: input.uploadPermissionGranted,
+      publishingMode: input.publishingMode,
+      retentionDays: input.retentionDays
+    };
+
+    if (existingRow) {
+      const prev = mapUserConsentRow(existingRow);
+      const history = [...prev.consentHistory, historyEntry].slice(-25);
+      db.prepare(
+        `UPDATE user_consent_records SET
+           policy_version = ?, youtube_tos_accepted = ?, google_privacy_accepted = ?, app_privacy_accepted = ?,
+           data_scope_acknowledged = ?, single_owner_personal_app_acknowledged = ?, requested_scopes_json = ?,
+           upload_permission_granted = ?, publishing_mode = ?, default_visibility = ?,
+           scheduled_publishing_acknowledged = ?, retention_days = ?, consent_history_json = ?,
+           consented_at = ?, revoked_at = NULL, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        input.policyVersion,
+        input.youtubeTosAccepted ? 1 : 0,
+        input.googlePrivacyAccepted ? 1 : 0,
+        input.appPrivacyAccepted ? 1 : 0,
+        input.dataScopeAcknowledged ? 1 : 0,
+        input.singleOwnerPersonalAppAcknowledged ? 1 : 0,
+        JSON.stringify(input.requestedScopes),
+        input.uploadPermissionGranted ? 1 : 0,
+        input.publishingMode,
+        input.defaultVisibility,
+        input.scheduledPublishingAcknowledged ? 1 : 0,
+        input.retentionDays,
+        JSON.stringify(history),
+        now,
+        now,
+        prev.id
+      );
+      const updated = db.prepare(`SELECT * FROM user_consent_records WHERE id = ?`).get(prev.id) as Record<string, unknown>;
+      return mapUserConsentRow(updated);
+    }
+
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO user_consent_records (
+        id, user_id, channel_id, policy_version, youtube_tos_accepted, google_privacy_accepted,
+        app_privacy_accepted, data_scope_acknowledged, single_owner_personal_app_acknowledged,
+        requested_scopes_json, upload_permission_granted, publishing_mode, default_visibility,
+        scheduled_publishing_acknowledged, retention_days, consent_history_json, consented_at,
+        revoked_at, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)`
+    ).run(
+      id,
+      userId,
+      input.channelId ?? null,
+      input.policyVersion,
+      input.youtubeTosAccepted ? 1 : 0,
+      input.googlePrivacyAccepted ? 1 : 0,
+      input.appPrivacyAccepted ? 1 : 0,
+      input.dataScopeAcknowledged ? 1 : 0,
+      input.singleOwnerPersonalAppAcknowledged ? 1 : 0,
+      JSON.stringify(input.requestedScopes),
+      input.uploadPermissionGranted ? 1 : 0,
+      input.publishingMode,
+      input.defaultVisibility,
+      input.scheduledPublishingAcknowledged ? 1 : 0,
+      input.retentionDays,
+      JSON.stringify([historyEntry]),
+      now,
+      now,
+      now
+    );
+    const created = db.prepare(`SELECT * FROM user_consent_records WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapUserConsentRow(created);
+  }
+
+  async revokeUserConsentRecord(userId: string, channelId?: string | null): Promise<void> {
+    const now = new Date().toISOString();
+    if (channelId) {
+      this.getDb()
+        .prepare(
+          `UPDATE user_consent_records SET upload_permission_granted = 0, revoked_at = ?, updated_at = ?
+           WHERE user_id = ? AND channel_id = ?`
+        )
+        .run(now, now, userId, channelId);
+      return;
+    }
+    this.getDb()
+      .prepare(
+        `UPDATE user_consent_records SET upload_permission_granted = 0, revoked_at = ?, updated_at = ?
+         WHERE user_id = ?`
+      )
+      .run(now, now, userId);
+  }
+
+  async getPrivacyInventory(userId: string): Promise<PrivacyInventorySummary> {
+    const db = this.getDb();
+    const qCount = (sql: string, ...args: string[]) => {
+      const r = db.prepare(sql).get(...args) as { c: number } | undefined;
+      return Number(r?.c ?? 0);
+    };
+    const consent = await this.getUserConsentRecord(userId);
+    return {
+      channelsCount: qCount(`SELECT COUNT(*) AS c FROM youtube_channels WHERE user_id = ?`, userId),
+      verifiedConnectedChannelsCount: qCount(
+        `SELECT COUNT(*) AS c FROM youtube_channels WHERE user_id = ? AND connection_status = 'CONNECTED'`,
+        userId
+      ),
+      analyticsCount: qCount(
+        `SELECT COUNT(*) AS c FROM analytics a JOIN youtube_channels yc ON a.channel_id = yc.id WHERE yc.user_id = ?`,
+        userId
+      ),
+      channelMemoryCount: qCount(
+        `SELECT COUNT(*) AS c FROM channel_memory cm JOIN youtube_channels yc ON cm.channel_id = yc.id WHERE yc.user_id = ?`,
+        userId
+      ),
+      scriptsAndProjectsCount:
+        qCount(
+          `SELECT COUNT(*) AS c FROM video_projects vp JOIN youtube_channels yc ON vp.channel_id = yc.id WHERE yc.user_id = ?`,
+          userId
+        ) +
+        qCount(
+          `SELECT COUNT(*) AS c FROM script_versions sv JOIN video_projects vp ON sv.project_id = vp.id JOIN youtube_channels yc ON vp.channel_id = yc.id WHERE yc.user_id = ?`,
+          userId
+        ),
+      mediaAssetsCount: qCount(`SELECT COUNT(*) AS c FROM media_assets WHERE user_id = ?`, userId),
+      renderJobsCount: qCount(`SELECT COUNT(*) AS c FROM video_render_jobs WHERE user_id = ?`, userId),
+      uploadJobsCount: qCount(`SELECT COUNT(*) AS c FROM youtube_upload_jobs WHERE user_id = ?`, userId),
+      schedulesCount: qCount(`SELECT COUNT(*) AS c FROM youtube_publication_schedules WHERE user_id = ?`, userId),
+      activeUploadLockCount: qCount(
+        `SELECT COUNT(*) AS c FROM youtube_upload_jobs WHERE user_id = ? AND state IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`,
+        userId
+      ),
+      storedOAuthTokenChannelsCount: qCount(
+        `SELECT COUNT(*) AS c FROM youtube_channels WHERE user_id = ? AND oauth_tokens_encrypted IS NOT NULL`,
+        userId
+      ),
+      retainedSecurityAuditCount: qCount(`SELECT COUNT(*) AS c FROM security_events`),
+      retentionDays: consent?.retentionDays ?? 90
+    };
+  }
+
+  async deleteOwnerData(
+    userId: string,
+    input: { categories: DataDeletionCategory[]; channelId?: string }
+  ): Promise<{
+    counts: Record<string, number>;
+    deletedObjectKeys: string[];
+    preservedAuditEventsCount: number;
+  }> {
+    const db = this.getDb();
+    const counts: Record<string, number> = {};
+    const deletedObjectKeys = new Set<string>();
+    const channelFilter = input.channelId;
+
+    const collectMediaKeys = () => {
+      const sql = channelFilter
+        ? `SELECT DISTINCT object_key FROM media_assets WHERE user_id = ? AND channel_id = ?`
+        : `SELECT DISTINCT object_key FROM media_assets WHERE user_id = ?`;
+      const rows = (channelFilter ? db.prepare(sql).all(userId, channelFilter) : db.prepare(sql).all(userId)) as Array<{
+        object_key: string | null;
+      }>;
+      for (const r of rows) if (r.object_key) deletedObjectKeys.add(r.object_key);
+
+      const renderSql = channelFilter
+        ? `SELECT output_object_key FROM video_render_jobs WHERE user_id = ? AND channel_id = ? AND output_object_key IS NOT NULL`
+        : `SELECT output_object_key FROM video_render_jobs WHERE user_id = ? AND output_object_key IS NOT NULL`;
+      const rRows = (
+        channelFilter ? db.prepare(renderSql).all(userId, channelFilter) : db.prepare(renderSql).all(userId)
+      ) as Array<{ output_object_key: string | null }>;
+      for (const r of rRows) if (r.output_object_key) deletedObjectKeys.add(r.output_object_key);
+    };
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const cats = new Set(input.categories);
+      if (cats.has('oauth_tokens')) {
+        const res = channelFilter
+          ? db
+              .prepare(
+                `UPDATE youtube_channels SET
+                   oauth_tokens_encrypted = NULL, granted_scopes_json = '[]', access_token_expires_at = NULL,
+                   connection_status = 'DISCONNECTED', refresh_token_status = 'missing', revoked_at = ?, updated_at = ?
+                 WHERE user_id = ? AND id = ?`
+              )
+              .run(new Date().toISOString(), new Date().toISOString(), userId, channelFilter)
+          : db
+              .prepare(
+                `UPDATE youtube_channels SET
+                   oauth_tokens_encrypted = NULL, granted_scopes_json = '[]', access_token_expires_at = NULL,
+                   connection_status = 'DISCONNECTED', refresh_token_status = 'missing', revoked_at = ?, updated_at = ?
+                 WHERE user_id = ?`
+              )
+              .run(new Date().toISOString(), new Date().toISOString(), userId);
+        counts.oauthTokensCleared = Number(res.changes ?? 0);
+        db.prepare(`DELETE FROM oauth_states WHERE user_id = ?`).run(userId);
+      }
+
+      if (cats.has('analytics_data')) {
+        const res = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ? AND id = ?)`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(`DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`)
+              .run(userId);
+        counts.analyticsDeleted = Number(res.changes ?? 0);
+      }
+
+      if (cats.has('channel_memory')) {
+        const res = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM channel_memory WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ? AND id = ?)`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(`DELETE FROM channel_memory WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`)
+              .run(userId);
+        counts.channelMemoryDeleted = Number(res.changes ?? 0);
+      }
+
+      if (cats.has('publishing_history')) {
+        const res = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM youtube_upload_jobs
+                 WHERE user_id = ? AND channel_id = ?
+                   AND state NOT IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(
+                `DELETE FROM youtube_upload_jobs
+                 WHERE user_id = ?
+                   AND state NOT IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`
+              )
+              .run(userId);
+        counts.uploadJobsDeleted = Number(res.changes ?? 0);
+      }
+
+      if (cats.has('media_and_video_assets')) {
+        collectMediaKeys();
+        const rJobs = channelFilter
+          ? db.prepare(`DELETE FROM video_render_jobs WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM video_render_jobs WHERE user_id = ?`).run(userId);
+        const mJobs = channelFilter
+          ? db.prepare(`DELETE FROM media_jobs WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM media_jobs WHERE user_id = ?`).run(userId);
+        const mAssets = channelFilter
+          ? db.prepare(`DELETE FROM media_assets WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM media_assets WHERE user_id = ?`).run(userId);
+        counts.renderJobsDeleted = Number(rJobs.changes ?? 0);
+        counts.mediaJobsDeleted = Number(mJobs.changes ?? 0);
+        counts.mediaAssetsDeleted = Number(mAssets.changes ?? 0);
+      }
+
+      if (cats.has('scripts_and_projects')) {
+        const rSess = channelFilter
+          ? db.prepare(`DELETE FROM research_sessions WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM research_sessions WHERE user_id = ?`).run(userId);
+        const cCand = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM content_candidates WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ? AND id = ?)`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(
+                `DELETE FROM content_candidates WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`
+              )
+              .run(userId);
+        const projs = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM video_projects WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ? AND id = ?)`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(`DELETE FROM video_projects WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`)
+              .run(userId);
+        const ideas = channelFilter
+          ? db
+              .prepare(
+                `DELETE FROM content_ideas WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ? AND id = ?)`
+              )
+              .run(userId, channelFilter)
+          : db
+              .prepare(`DELETE FROM content_ideas WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`)
+              .run(userId);
+        counts.researchSessionsDeleted = Number(rSess.changes ?? 0);
+        counts.contentCandidatesDeleted = Number(cCand.changes ?? 0);
+        counts.projectsAndScriptsDeleted = Number(projs.changes ?? 0);
+        counts.topicIdeasDeleted = Number(ideas.changes ?? 0);
+      }
+
+      if (cats.has('channel_profile')) {
+        collectMediaKeys();
+        const ch = channelFilter
+          ? db.prepare(`DELETE FROM youtube_channels WHERE user_id = ? AND id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM youtube_channels WHERE user_id = ?`).run(userId);
+        counts.channelsDeleted = Number(ch.changes ?? 0);
+      }
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const auditCountRow = db.prepare(`SELECT COUNT(*) AS c FROM security_events`).get() as { c: number };
+    return {
+      counts,
+      deletedObjectKeys: Array.from(deletedObjectKeys),
+      preservedAuditEventsCount: Number(auditCountRow?.c ?? 0)
+    };
   }
 }

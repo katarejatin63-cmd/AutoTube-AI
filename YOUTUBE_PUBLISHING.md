@@ -55,8 +55,16 @@ Before initializing `videos.insert`, `YouTubeUploadProvider.checkPreconditions` 
 6. Metadata passes `YoutubeMetadataSchema` + development public-publish restriction.
 7. Verified YouTube channel (`channel.connectionStatus === 'CONNECTED'` & non-empty `channelId`) matches `uploadJob.verifiedYoutubeChannelId` (or channel mismatch throws `CHANNEL_MISMATCH`).
 8. Granted OAuth scopes include `https://www.googleapis.com/auth/youtube.upload` (`hasUploadScope`).
-9. Publishing authorization passes (Approval Mode: explicit `approvedAt` & `approvedByUserId`; Autopilot Mode: `evaluateAutopilotEligibility` passes + live toggle enabled).
-10. Daily general YouTube API quota, `youtube.upload` daily call bucket (`YOUTUBE_DAILY_UPLOAD_LIMIT`), and active channel `automationActive` pause flag pass without security blocks.
+9. **Persistent Owner Consent (`OWNER_CONSENT_RECORDED`):** Active non-revoked consent record accepts YouTube Terms of Service (`https://www.youtube.com/t/terms`), Google Privacy Policy (`https://policies.google.com/privacy`), data scope disclosure, and personal single-owner V1 restrictions.
+10. **Publishing Mode Authorization & Approval Integrity:**
+    - Approval Mode requires explicit confirmation of exact summary (`confirmedSummary: true`), matching `approvalSnapshotHash` (any material metadata or schedule edit clears `approvedAt` and returns the job to `WAITING_FOR_APPROVAL`), and single-use `approvalToken` non-replay.
+    - Autopilot Mode is disabled by default and verifies `evaluateAutopilotEligibility`.
+    - Live gate requires `YOUTUBE_LIVE_PUBLISHING_ENABLED=true` and rejects immediate `public` publishing in `NODE_ENV=development`.
+11. Daily general YouTube API quota, `youtube.upload` daily call bucket (`YOUTUBE_DAILY_UPLOAD_LIMIT`), and active channel `automationActive` pause flag pass without security blocks.
+
+> **Visibility & Scheduled Publication Safeguards:** `YoutubeMetadataSchema.privacyStatus` is strictly required (never omitted on API wire payloads). Every scheduled `publishAt` requires `privacyStatus === 'private'`, a valid future UTC-converted timestamp, and a video not previously `PUBLISHED`. Post-upload `videos.list` verification confirms real state independently instead of equating HTTP 200 with publication.
+
+> **V1 Single-Owner Upload Project Restriction:** AutoTube AI V1 authorizes only the single personal owner's own verified channel(s). Multi-user upload sharing on a single OAuth project is prohibited, and future SaaS editions cannot reuse V1's upload authorization model without separate Google OAuth App Verification and multi-tenant compliance architecture.
 
 ---
 

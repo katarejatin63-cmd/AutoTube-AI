@@ -6,6 +6,7 @@ import {
   Calendar,
   Clapperboard,
   Cpu,
+  FileCheck2,
   Film,
   LayoutDashboard,
   LogOut,
@@ -30,6 +31,7 @@ import { ChannelsView } from './components/ChannelsView';
 import { ContentStudioView } from './components/ContentStudioView';
 import { MediaStudioView } from './components/MediaStudioView';
 import { PublishingCalendarView } from './components/PublishingCalendarView';
+import { PrivacyComplianceView } from './components/PrivacyComplianceView';
 import { VideoStudioView } from './components/VideoStudioView';
 import { PhaseModuleNotice } from './components/PhaseModuleNotice';
 import { ShieldView } from './components/ShieldView';
@@ -54,6 +56,7 @@ const NAV_ITEMS: Array<{
   { id: 'analytics', label: 'Analytics', phaseBadge: 'P8', icon: BarChart3 },
   { id: 'skills', label: 'AI Skills Manager', icon: Cpu },
   { id: 'shield', label: 'AutoTube Shield', icon: Shield },
+  { id: 'privacy', label: 'Privacy & Terms', phaseBadge: 'P7.1', icon: FileCheck2 },
   { id: 'settings', label: 'Settings', icon: Settings }
 ];
 
@@ -378,6 +381,13 @@ export function App() {
 
           {section === 'shield' && (
             <ShieldView shieldStatus={shieldData.shieldStatus} events={shieldData.events} />
+          )}
+
+          {section === 'privacy' && (
+            <PrivacyComplianceView
+              channels={overview?.channels ?? []}
+              onRefreshDashboard={refreshDashboardData}
+            />
           )}
 
           {section === 'channel_brain' && overview && (

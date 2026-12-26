@@ -178,6 +178,24 @@ async function seedConnectedReadyRender(params: {
       resourceUsage: { wallTimeMs: 400, executionEnvironment: 'test-local', isRemoteCloudExecution: false }
     });
 
+  await request(app)
+    .put('/api/v1/privacy/consent')
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      channelId,
+      youtubeTosAccepted: true,
+      googlePrivacyAccepted: true,
+      appPrivacyAccepted: true,
+      dataScopeAcknowledged: true,
+      singleOwnerPersonalAppAcknowledged: true,
+      requestedScopes: [YOUTUBE_READONLY_SCOPE, YOUTUBE_UPLOAD_SCOPE],
+      uploadPermissionGranted: true,
+      publishingMode: 'approval',
+      defaultVisibility: 'private',
+      scheduledPublishingAcknowledged: true,
+      retentionDays: 90
+    });
+
   return { app, repo, config, storage, token, userId, channelId, projectId, renderJobId, outputAssetId, outputObjectKey: upOut.body.asset.objectKey as string, thumbAssetId, mp4Buf, logLines };
 }
 
@@ -382,7 +400,10 @@ describe('Phase 7: YouTube Upload, Scheduling & Automation Engine (Mocked Google
 
     // Corrupting MP4 on storage causes CHECKSUM_VERIFIED precondition failure
     fs.writeFileSync(path.join(tmpDir, ctx.outputObjectKey), Buffer.from('corrupt-mp4'));
-    await request(ctx.app).post(`/api/v1/publishing/jobs/${job1Id}/approve`).set('Authorization', `Bearer ${ctx.token}`).send({});
+    await request(ctx.app)
+      .post(`/api/v1/publishing/jobs/${job1Id}/approve`)
+      .set('Authorization', `Bearer ${ctx.token}`)
+      .send({ confirmedSummary: true });
     const corruptCheck = await request(ctx.app).get(`/api/v1/publishing/jobs/${job1Id}`).set('Authorization', `Bearer ${ctx.token}`);
     expect(corruptCheck.body.preconditionReport.eligible).toBe(false);
     expect(corruptCheck.body.preconditionReport.blockingReasons.some((r: string) => r.includes('CHECKSUM_VERIFIED'))).toBe(true);
@@ -490,13 +511,11 @@ describe('Phase 7: YouTube Upload, Scheduling & Automation Engine (Mocked Google
     expect(dupCreate.body.deduplicated).toBe(true);
 
     // Owner approves -> QUEUED -> Worker claims lease & uploads with 256 KB chunks -> chunk 2 interrupts cleanly!
-    await request(ctx.app).post(`/api/v1/publishing/jobs/${jobId}/approve`).set('Authorization', `Bearer ${ctx.token}`).send({});
-    await ctx.repo.updateYoutubeUploadMetadata(ctx.userId, jobId, {
-      ...created.body.job.metadata,
-      privacyStatus: 'private',
-      publishAt: '2027-12-30T12:30:00.000Z'
-    });
-    // Set chunkSize = 262144 for multi-chunk test
+    await request(ctx.app)
+      .post(`/api/v1/publishing/jobs/${jobId}/approve`)
+      .set('Authorization', `Bearer ${ctx.token}`)
+      .send({ confirmedSummary: true });
+    // Set chunkSize = 262144 for multi-chunk test without changing metadata after approval
     await ctx.repo.transitionYoutubeUploadJob(jobId, 'QUEUED', { actor: 'test', chunkSizeBytes: 262_144 });
 
     const lease1 = await request(ctx.app)

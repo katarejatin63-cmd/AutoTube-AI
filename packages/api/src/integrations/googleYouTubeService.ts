@@ -665,12 +665,17 @@ export class GoogleYouTubeService {
           oauthErrorMessage:
             'Google refresh token expired or revoked (note: Testing-mode OAuth tokens expire after 7 days)'
         });
+        await this.pauseChannelAutopilotSafely(
+          userId,
+          channelProfileId,
+          'YouTube OAuth refresh token expired or revoked; Autopilot paused'
+        );
         await safeRecordSecurityEvent(this.repo, this.logger, {
           eventType: 'OAUTH_REFRESH_INVALID_GRANT',
           severity: 'high',
           source: 'google_oauth_refresh',
           ipAddress: null,
-          details: { channelProfileId }
+          details: { channelProfileId, autopilotPaused: true }
         });
         throw new OAuthServiceError(
           401,
@@ -808,6 +813,20 @@ export class GoogleYouTubeService {
     }
   }
 
+  async pauseChannelAutopilotSafely(userId: string, channelProfileId: string, reason: string): Promise<void> {
+    await this.repo.setChannelAutomationState(userId, channelProfileId, false, reason).catch(() => {});
+    const existingPolicy = await this.repo.getAutopilotPolicy(userId, channelProfileId).catch(() => null);
+    if (existingPolicy && existingPolicy.enabled) {
+      await this.repo
+        .saveAutopilotPolicy(userId, channelProfileId, {
+          ...existingPolicy,
+          enabled: false,
+          pausedReason: reason
+        })
+        .catch(() => {});
+    }
+  }
+
   async disconnectChannel(
     userId: string,
     channelProfileId: string
@@ -837,6 +856,9 @@ export class GoogleYouTubeService {
     if (!disconnected) {
       throw new OAuthServiceError(404, 'NOT_FOUND', 'Channel profile not found');
     }
+
+    await this.pauseChannelAutopilotSafely(userId, channelProfileId, 'YouTube channel disconnected by owner');
+    await this.repo.revokeUserConsentRecord(userId, channelProfileId).catch(() => {});
 
     await safeRecordSecurityEvent(this.repo, this.logger, {
       eventType: 'YOUTUBE_CHANNEL_DISCONNECTED',

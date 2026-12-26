@@ -21,11 +21,13 @@ import {
   type ClaimVerificationRecord,
   type ClaimVerificationStatus,
   type ConnectionStatus,
+  type ConsentAcceptanceInput,
   type ContentCandidateRecord,
   type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
   type DashboardOverviewResponse,
+  type DataDeletionCategory,
   type FfprobeQaReport,
   type GenerationHistoryRecord,
   type MediaAssetOrigin,
@@ -39,6 +41,7 @@ import {
   type MediaValidationReport,
   type MemoryCategory,
   type MemoryConfirmationStatus,
+  type PrivacyInventorySummary,
   type PublicationScheduleState,
   type RefreshTokenStatus,
   type RenderFormat,
@@ -72,6 +75,7 @@ import {
   type TopicIdeaRecord,
   type TopicIdeaStatus,
   type UploadJobState,
+  type UserConsentRecord,
   type UserSummary,
   type VideoFormat,
   type VideoProjectRecord,
@@ -86,7 +90,9 @@ import {
 import type { z } from 'zod';
 import {
   buildChannelConfigPayload,
+  computeUploadApprovalSnapshotHash,
   mapAiProviderStateRow,
+  mapUserConsentRow,
   mapAiUsageRow,
   mapChannelMemoryRow,
   mapChannelRow,
@@ -3407,6 +3413,29 @@ export class PostgresRepository implements StorageRepository {
     const existing = await this.getYoutubeUploadJobById(userId, jobId);
     if (!existing) return null;
     const now = new Date().toISOString();
+    const hadApproval = Boolean(existing.approvedAt || existing.approvedByUserId || existing.approvalSnapshotHash);
+    const revertToWaiting =
+      existing.publishingMode === 'approval' &&
+      !existing.youtubeVideoId &&
+      (existing.state === 'QUEUED' ||
+        existing.state === 'VALIDATING' ||
+        existing.state === 'AUTHORIZING' ||
+        existing.state === 'UPLOAD_INTERRUPTED' ||
+        existing.state === 'UPLOAD_RESUMING');
+    const nextState: UploadJobState = revertToWaiting ? 'WAITING_FOR_APPROVAL' : existing.state;
+    const nextHistory: YoutubeUploadJobRecord['stateHistory'] = revertToWaiting
+      ? [
+          ...existing.stateHistory,
+          {
+            from: existing.state,
+            to: 'WAITING_FOR_APPROVAL',
+            at: now,
+            actor: userId,
+            note: 'Previous approval invalidated due to material metadata update'
+          }
+        ]
+      : existing.stateHistory;
+
     const res = await this.pool.query(
       `UPDATE youtube_upload_jobs SET
          metadata_json = $1::jsonb,
@@ -3415,28 +3444,43 @@ export class PostgresRepository implements StorageRepository {
          privacy_status = $3,
          scheduled_publish_at = $4,
          timezone = $5,
+         approved_by_user_id = NULL,
+         approved_at = NULL,
+         approval_snapshot_hash = NULL,
+         approval_token_hash = NULL,
+         approval_token_used_at = NULL,
+         state = $6,
+         worker_id = CASE WHEN $7::boolean THEN NULL ELSE worker_id END,
+         lease_expires_at = CASE WHEN $7::boolean THEN NULL ELSE lease_expires_at END,
+         state_history_json = $8::jsonb,
          updated_at = NOW()
-       WHERE id = $6 AND user_id = $7 RETURNING *`,
+       WHERE id = $9 AND user_id = $10 RETURNING *`,
       [
         JSON.stringify(metadata),
         metadata.thumbnailAssetId ?? null,
         metadata.privacyStatus,
         metadata.publishAt ?? null,
         metadata.timezone,
+        nextState,
+        revertToWaiting,
+        JSON.stringify(nextHistory),
         jobId,
         userId
       ]
     );
     await this.pool.query(
       `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json)
-       VALUES ($1, $2, $3, $3, $4, $5, $6::jsonb)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
       [
         crypto.randomUUID(),
         jobId,
         existing.state,
+        nextState,
         userId,
-        `Updated metadata revision ${existing.metadataRevision + 1}`,
-        JSON.stringify({ updatedAt: now, revision: existing.metadataRevision + 1 })
+        hadApproval || revertToWaiting
+          ? `Updated metadata revision ${existing.metadataRevision + 1}; prior approval invalidated`
+          : `Updated metadata revision ${existing.metadataRevision + 1}`,
+        JSON.stringify({ updatedAt: now, revision: existing.metadataRevision + 1, approvalInvalidated: hadApproval || revertToWaiting })
       ]
     );
     return res.rows[0] ? mapYoutubeUploadJobRow(res.rows[0]) : null;
@@ -3446,27 +3490,91 @@ export class PostgresRepository implements StorageRepository {
     userId: string,
     jobId: string,
     approvedAtIso: string
-  ): Promise<YoutubeUploadJobRecord | null> {
+  ): Promise<{ job: YoutubeUploadJobRecord; approvalToken: string } | null> {
     const existing = await this.getYoutubeUploadJobById(userId, jobId);
     if (!existing) return null;
     assertValidUploadJobTransition(existing.state, 'QUEUED');
+    const approvalToken = crypto.randomBytes(24).toString('base64url');
+    const approvalTokenHash = crypto.createHash('sha256').update(approvalToken, 'utf8').digest('hex');
+    const approvalSnapshotHash = computeUploadApprovalSnapshotHash({
+      channelId: existing.channelId,
+      verifiedYoutubeChannelId: existing.verifiedYoutubeChannelId,
+      renderJobId: existing.renderJobId,
+      outputAssetId: existing.outputAssetId,
+      thumbnailAssetId: existing.thumbnailAssetId,
+      metadata: existing.metadata
+    });
     const history: YoutubeUploadJobRecord['stateHistory'] = [
       ...existing.stateHistory,
-      { from: existing.state, to: 'QUEUED', at: approvedAtIso, actor: userId, note: 'Owner approved upload' }
+      { from: existing.state, to: 'QUEUED', at: approvedAtIso, actor: userId, note: 'Owner approved exact upload snapshot' }
     ];
     const res = await this.pool.query(
       `UPDATE youtube_upload_jobs SET
-         state = 'QUEUED', approved_by_user_id = $1, approved_at = $2, paused = FALSE,
-         error_code = NULL, error_message = NULL, state_history_json = $3::jsonb, updated_at = NOW()
-       WHERE id = $4 AND user_id = $5 RETURNING *`,
-      [userId, approvedAtIso, JSON.stringify(history), jobId, userId]
+         state = 'QUEUED', approved_by_user_id = $1, approved_at = $2,
+         approval_snapshot_hash = $3, approval_token_hash = $4, approval_token_used_at = NULL,
+         paused = FALSE, error_code = NULL, error_message = NULL,
+         state_history_json = $5::jsonb, updated_at = NOW()
+       WHERE id = $6 AND user_id = $7 RETURNING *`,
+      [userId, approvedAtIso, approvalSnapshotHash, approvalTokenHash, JSON.stringify(history), jobId, userId]
     );
     await this.pool.query(
       `INSERT INTO youtube_upload_events (id, upload_job_id, from_state, to_state, actor, note, details_json)
-       VALUES ($1, $2, $3, 'QUEUED', $4, 'Owner approved upload', '{}'::jsonb)`,
-      [crypto.randomUUID(), jobId, existing.state, userId]
+       VALUES ($1, $2, $3, 'QUEUED', $4, 'Owner approved upload snapshot', $5::jsonb)`,
+      [
+        crypto.randomUUID(),
+        jobId,
+        existing.state,
+        userId,
+        JSON.stringify({ approvalSnapshotHash, metadataRevision: existing.metadataRevision })
+      ]
     );
-    return res.rows[0] ? mapYoutubeUploadJobRow(res.rows[0]) : null;
+    return res.rows[0] ? { job: mapYoutubeUploadJobRow(res.rows[0]), approvalToken } : null;
+  }
+
+  async verifyAndConsumeYoutubeUploadApprovalToken(
+    userId: string,
+    jobId: string,
+    options: { approvalToken?: string; consume: boolean }
+  ): Promise<{ status: 'ok' | 'invalid_token' | 'replayed' | 'missing' }> {
+    const res = await this.pool.query<{
+      approval_token_hash: string | null;
+      approval_token_used_at: string | null;
+      resumable_session_encrypted: string | null;
+      state: string;
+    }>(
+      `SELECT approval_token_hash, approval_token_used_at, resumable_session_encrypted, state
+       FROM youtube_upload_jobs WHERE id = $1 AND user_id = $2`,
+      [jobId, userId]
+    );
+    const row = res.rows[0];
+    if (!row || !row.approval_token_hash) {
+      return { status: 'missing' };
+    }
+    if (options.approvalToken) {
+      const providedHash = crypto.createHash('sha256').update(options.approvalToken, 'utf8').digest('hex');
+      const expectedBuf = Buffer.from(row.approval_token_hash, 'hex');
+      const providedBuf = Buffer.from(providedHash, 'hex');
+      if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+        return { status: 'invalid_token' };
+      }
+      if (row.approval_token_used_at) {
+        return { status: 'replayed' };
+      }
+    } else if (row.approval_token_used_at) {
+      const isLegitResume =
+        Boolean(row.resumable_session_encrypted) &&
+        (row.state === 'UPLOAD_INTERRUPTED' || row.state === 'UPLOAD_RESUMING');
+      if (!isLegitResume) {
+        return { status: 'replayed' };
+      }
+    }
+    if (options.consume && !row.approval_token_used_at) {
+      await this.pool.query(
+        `UPDATE youtube_upload_jobs SET approval_token_used_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2`,
+        [jobId, userId]
+      );
+    }
+    return { status: 'ok' };
   }
 
   async transitionYoutubeUploadJob(
@@ -3726,5 +3834,392 @@ export class PostgresRepository implements StorageRepository {
       uploadJobId
     ]);
     return res.rows[0] ? mapYoutubePublicationScheduleRow(res.rows[0]) : null;
+  }
+
+  async getUserConsentRecord(userId: string, channelId?: string | null): Promise<UserConsentRecord | null> {
+    if (channelId) {
+      const exact = await this.pool.query(
+        `SELECT * FROM user_consent_records WHERE user_id = $1 AND channel_id = $2 ORDER BY updated_at DESC LIMIT 1`,
+        [userId, channelId]
+      );
+      if (exact.rows[0]) return mapUserConsentRow(exact.rows[0]);
+    }
+    const globalRes = await this.pool.query(
+      `SELECT * FROM user_consent_records WHERE user_id = $1 AND channel_id IS NULL ORDER BY updated_at DESC LIMIT 1`,
+      [userId]
+    );
+    if (globalRes.rows[0]) return mapUserConsentRow(globalRes.rows[0]);
+    const anyRes = await this.pool.query(
+      `SELECT * FROM user_consent_records WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [userId]
+    );
+    return anyRes.rows[0] ? mapUserConsentRow(anyRes.rows[0]) : null;
+  }
+
+  async upsertUserConsentRecord(
+    userId: string,
+    input: ConsentAcceptanceInput & { policyVersion: string }
+  ): Promise<UserConsentRecord> {
+    const now = new Date().toISOString();
+    const existingRes = input.channelId
+      ? await this.pool.query(`SELECT * FROM user_consent_records WHERE user_id = $1 AND channel_id = $2 LIMIT 1`, [
+          userId,
+          input.channelId
+        ])
+      : await this.pool.query(`SELECT * FROM user_consent_records WHERE user_id = $1 AND channel_id IS NULL LIMIT 1`, [
+          userId
+        ]);
+
+    const historyEntry = {
+      policyVersion: input.policyVersion,
+      consentedAt: now,
+      requestedScopes: input.requestedScopes,
+      uploadPermissionGranted: input.uploadPermissionGranted,
+      publishingMode: input.publishingMode,
+      retentionDays: input.retentionDays
+    };
+
+    if (existingRes.rows[0]) {
+      const prev = mapUserConsentRow(existingRes.rows[0]);
+      const history = [...prev.consentHistory, historyEntry].slice(-25);
+      const updated = await this.pool.query(
+        `UPDATE user_consent_records SET
+           policy_version = $1, youtube_tos_accepted = $2, google_privacy_accepted = $3, app_privacy_accepted = $4,
+           data_scope_acknowledged = $5, single_owner_personal_app_acknowledged = $6,
+           requested_scopes_json = $7::jsonb, upload_permission_granted = $8, publishing_mode = $9,
+           default_visibility = $10, scheduled_publishing_acknowledged = $11, retention_days = $12,
+           consent_history_json = $13::jsonb, consented_at = $14, revoked_at = NULL, updated_at = NOW()
+         WHERE id = $15 RETURNING *`,
+        [
+          input.policyVersion,
+          input.youtubeTosAccepted,
+          input.googlePrivacyAccepted,
+          input.appPrivacyAccepted,
+          input.dataScopeAcknowledged,
+          input.singleOwnerPersonalAppAcknowledged,
+          JSON.stringify(input.requestedScopes),
+          input.uploadPermissionGranted,
+          input.publishingMode,
+          input.defaultVisibility,
+          input.scheduledPublishingAcknowledged,
+          input.retentionDays,
+          JSON.stringify(history),
+          now,
+          prev.id
+        ]
+      );
+      return mapUserConsentRow(updated.rows[0]!);
+    }
+
+    const id = crypto.randomUUID();
+    const inserted = await this.pool.query(
+      `INSERT INTO user_consent_records (
+        id, user_id, channel_id, policy_version, youtube_tos_accepted, google_privacy_accepted,
+        app_privacy_accepted, data_scope_acknowledged, single_owner_personal_app_acknowledged,
+        requested_scopes_json, upload_permission_granted, publishing_mode, default_visibility,
+        scheduled_publishing_acknowledged, retention_days, consent_history_json, consented_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16::jsonb,$17) RETURNING *`,
+      [
+        id,
+        userId,
+        input.channelId ?? null,
+        input.policyVersion,
+        input.youtubeTosAccepted,
+        input.googlePrivacyAccepted,
+        input.appPrivacyAccepted,
+        input.dataScopeAcknowledged,
+        input.singleOwnerPersonalAppAcknowledged,
+        JSON.stringify(input.requestedScopes),
+        input.uploadPermissionGranted,
+        input.publishingMode,
+        input.defaultVisibility,
+        input.scheduledPublishingAcknowledged,
+        input.retentionDays,
+        JSON.stringify([historyEntry]),
+        now
+      ]
+    );
+    return mapUserConsentRow(inserted.rows[0]!);
+  }
+
+  async revokeUserConsentRecord(userId: string, channelId?: string | null): Promise<void> {
+    if (channelId) {
+      await this.pool.query(
+        `UPDATE user_consent_records SET upload_permission_granted = FALSE, revoked_at = NOW(), updated_at = NOW()
+         WHERE user_id = $1 AND channel_id = $2`,
+        [userId, channelId]
+      );
+      return;
+    }
+    await this.pool.query(
+      `UPDATE user_consent_records SET upload_permission_granted = FALSE, revoked_at = NOW(), updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId]
+    );
+  }
+
+  async getPrivacyInventory(userId: string): Promise<PrivacyInventorySummary> {
+    const q = async (sql: string, params: unknown[]) => {
+      const r = await this.pool.query<{ c: string }>(sql, params);
+      return Number(r.rows[0]?.c ?? 0);
+    };
+    const [
+      consent,
+      channelsCount,
+      verifiedConnectedChannelsCount,
+      analyticsCount,
+      channelMemoryCount,
+      projectsCount,
+      scriptsCount,
+      mediaAssetsCount,
+      renderJobsCount,
+      uploadJobsCount,
+      schedulesCount,
+      activeUploadLockCount,
+      storedOAuthTokenChannelsCount,
+      retainedSecurityAuditCount
+    ] = await Promise.all([
+      this.getUserConsentRecord(userId),
+      q(`SELECT COUNT(*)::text AS c FROM youtube_channels WHERE user_id = $1`, [userId]),
+      q(`SELECT COUNT(*)::text AS c FROM youtube_channels WHERE user_id = $1 AND connection_status = 'CONNECTED'`, [
+        userId
+      ]),
+      q(
+        `SELECT COUNT(*)::text AS c FROM analytics a JOIN youtube_channels yc ON a.channel_id = yc.id WHERE yc.user_id = $1`,
+        [userId]
+      ),
+      q(
+        `SELECT COUNT(*)::text AS c FROM channel_memory cm JOIN youtube_channels yc ON cm.channel_id = yc.id WHERE yc.user_id = $1`,
+        [userId]
+      ),
+      q(
+        `SELECT COUNT(*)::text AS c FROM video_projects vp JOIN youtube_channels yc ON vp.channel_id = yc.id WHERE yc.user_id = $1`,
+        [userId]
+      ),
+      q(
+        `SELECT COUNT(*)::text AS c FROM script_versions sv JOIN video_projects vp ON sv.project_id = vp.id JOIN youtube_channels yc ON vp.channel_id = yc.id WHERE yc.user_id = $1`,
+        [userId]
+      ),
+      q(`SELECT COUNT(*)::text AS c FROM media_assets WHERE user_id = $1`, [userId]),
+      q(`SELECT COUNT(*)::text AS c FROM video_render_jobs WHERE user_id = $1`, [userId]),
+      q(`SELECT COUNT(*)::text AS c FROM youtube_upload_jobs WHERE user_id = $1`, [userId]),
+      q(`SELECT COUNT(*)::text AS c FROM youtube_publication_schedules WHERE user_id = $1`, [userId]),
+      q(
+        `SELECT COUNT(*)::text AS c FROM youtube_upload_jobs WHERE user_id = $1 AND state IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`,
+        [userId]
+      ),
+      q(`SELECT COUNT(*)::text AS c FROM youtube_channels WHERE user_id = $1 AND oauth_tokens_encrypted IS NOT NULL`, [
+        userId
+      ]),
+      q(`SELECT COUNT(*)::text AS c FROM security_events`, [])
+    ]);
+
+    return {
+      channelsCount,
+      verifiedConnectedChannelsCount,
+      analyticsCount,
+      channelMemoryCount,
+      scriptsAndProjectsCount: projectsCount + scriptsCount,
+      mediaAssetsCount,
+      renderJobsCount,
+      uploadJobsCount,
+      schedulesCount,
+      activeUploadLockCount,
+      storedOAuthTokenChannelsCount,
+      retainedSecurityAuditCount,
+      retentionDays: consent?.retentionDays ?? 90
+    };
+  }
+
+  async deleteOwnerData(
+    userId: string,
+    input: { categories: DataDeletionCategory[]; channelId?: string }
+  ): Promise<{
+    counts: Record<string, number>;
+    deletedObjectKeys: string[];
+    preservedAuditEventsCount: number;
+  }> {
+    const client = await this.pool.connect();
+    const counts: Record<string, number> = {};
+    const deletedObjectKeys = new Set<string>();
+    const channelFilter = input.channelId;
+
+    const collectMediaKeys = async () => {
+      const mRes = channelFilter
+        ? await client.query<{ object_key: string | null }>(
+            `SELECT DISTINCT object_key FROM media_assets WHERE user_id = $1 AND channel_id = $2`,
+            [userId, channelFilter]
+          )
+        : await client.query<{ object_key: string | null }>(
+            `SELECT DISTINCT object_key FROM media_assets WHERE user_id = $1`,
+            [userId]
+          );
+      for (const r of mRes.rows) if (r.object_key) deletedObjectKeys.add(r.object_key);
+
+      const rRes = channelFilter
+        ? await client.query<{ output_object_key: string | null }>(
+            `SELECT output_object_key FROM video_render_jobs WHERE user_id = $1 AND channel_id = $2 AND output_object_key IS NOT NULL`,
+            [userId, channelFilter]
+          )
+        : await client.query<{ output_object_key: string | null }>(
+            `SELECT output_object_key FROM video_render_jobs WHERE user_id = $1 AND output_object_key IS NOT NULL`,
+            [userId]
+          );
+      for (const r of rRes.rows) if (r.output_object_key) deletedObjectKeys.add(r.output_object_key);
+    };
+
+    try {
+      await client.query('BEGIN');
+      const cats = new Set(input.categories);
+      if (cats.has('oauth_tokens')) {
+        const res = channelFilter
+          ? await client.query(
+              `UPDATE youtube_channels SET
+                 oauth_tokens_encrypted = NULL, granted_scopes_json = '[]'::jsonb, access_token_expires_at = NULL,
+                 connection_status = 'DISCONNECTED', refresh_token_status = 'missing', revoked_at = NOW(), updated_at = NOW()
+               WHERE user_id = $1 AND id = $2`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `UPDATE youtube_channels SET
+                 oauth_tokens_encrypted = NULL, granted_scopes_json = '[]'::jsonb, access_token_expires_at = NULL,
+                 connection_status = 'DISCONNECTED', refresh_token_status = 'missing', revoked_at = NOW(), updated_at = NOW()
+               WHERE user_id = $1`,
+              [userId]
+            );
+        counts.oauthTokensCleared = res.rowCount ?? 0;
+        await client.query(`DELETE FROM oauth_states WHERE user_id = $1`, [userId]);
+      }
+
+      if (cats.has('analytics_data')) {
+        const res = channelFilter
+          ? await client.query(
+              `DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1 AND id = $2)`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
+              [userId]
+            );
+        counts.analyticsDeleted = res.rowCount ?? 0;
+      }
+
+      if (cats.has('channel_memory')) {
+        const res = channelFilter
+          ? await client.query(
+              `DELETE FROM channel_memory WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1 AND id = $2)`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM channel_memory WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
+              [userId]
+            );
+        counts.channelMemoryDeleted = res.rowCount ?? 0;
+      }
+
+      if (cats.has('publishing_history')) {
+        const res = channelFilter
+          ? await client.query(
+              `DELETE FROM youtube_upload_jobs
+               WHERE user_id = $1 AND channel_id = $2
+                 AND state NOT IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM youtube_upload_jobs
+               WHERE user_id = $1
+                 AND state NOT IN ('UPLOAD_INITIALIZING','UPLOADING','UPLOAD_RESUMING','UPLOAD_VERIFICATION')`,
+              [userId]
+            );
+        counts.uploadJobsDeleted = res.rowCount ?? 0;
+      }
+
+      if (cats.has('media_and_video_assets')) {
+        await collectMediaKeys();
+        const rJobs = channelFilter
+          ? await client.query(`DELETE FROM video_render_jobs WHERE user_id = $1 AND channel_id = $2`, [
+              userId,
+              channelFilter
+            ])
+          : await client.query(`DELETE FROM video_render_jobs WHERE user_id = $1`, [userId]);
+        const mJobs = channelFilter
+          ? await client.query(`DELETE FROM media_jobs WHERE user_id = $1 AND channel_id = $2`, [
+              userId,
+              channelFilter
+            ])
+          : await client.query(`DELETE FROM media_jobs WHERE user_id = $1`, [userId]);
+        const mAssets = channelFilter
+          ? await client.query(`DELETE FROM media_assets WHERE user_id = $1 AND channel_id = $2`, [
+              userId,
+              channelFilter
+            ])
+          : await client.query(`DELETE FROM media_assets WHERE user_id = $1`, [userId]);
+        counts.renderJobsDeleted = rJobs.rowCount ?? 0;
+        counts.mediaJobsDeleted = mJobs.rowCount ?? 0;
+        counts.mediaAssetsDeleted = mAssets.rowCount ?? 0;
+      }
+
+      if (cats.has('scripts_and_projects')) {
+        const rSess = channelFilter
+          ? await client.query(`DELETE FROM research_sessions WHERE user_id = $1 AND channel_id = $2`, [
+              userId,
+              channelFilter
+            ])
+          : await client.query(`DELETE FROM research_sessions WHERE user_id = $1`, [userId]);
+        const cCand = channelFilter
+          ? await client.query(
+              `DELETE FROM content_candidates WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1 AND id = $2)`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM content_candidates WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
+              [userId]
+            );
+        const projs = channelFilter
+          ? await client.query(
+              `DELETE FROM video_projects WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1 AND id = $2)`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM video_projects WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
+              [userId]
+            );
+        const ideas = channelFilter
+          ? await client.query(
+              `DELETE FROM content_ideas WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1 AND id = $2)`,
+              [userId, channelFilter]
+            )
+          : await client.query(
+              `DELETE FROM content_ideas WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
+              [userId]
+            );
+        counts.researchSessionsDeleted = rSess.rowCount ?? 0;
+        counts.contentCandidatesDeleted = cCand.rowCount ?? 0;
+        counts.projectsAndScriptsDeleted = projs.rowCount ?? 0;
+        counts.topicIdeasDeleted = ideas.rowCount ?? 0;
+      }
+
+      if (cats.has('channel_profile')) {
+        await collectMediaKeys();
+        const ch = channelFilter
+          ? await client.query(`DELETE FROM youtube_channels WHERE user_id = $1 AND id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM youtube_channels WHERE user_id = $1`, [userId]);
+        counts.channelsDeleted = ch.rowCount ?? 0;
+      }
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    const auditRes = await this.pool.query<{ c: string }>(`SELECT COUNT(*)::text AS c FROM security_events`);
+    return {
+      counts,
+      deletedObjectKeys: Array.from(deletedObjectKeys),
+      preservedAuditEventsCount: Number(auditRes.rows[0]?.c ?? 0)
+    };
   }
 }

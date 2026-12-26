@@ -15,6 +15,7 @@ import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { createContentRouter } from './routes/content.js';
 import { createMediaRouter } from './routes/media.js';
+import { createPrivacyRouter } from './routes/privacy.js';
 import { createPublishingRouter } from './routes/publishing.js';
 import { createRendersRouter } from './routes/renders.js';
 import { asyncRoute } from './routes/helpers.js';
@@ -197,6 +198,10 @@ export function createApp({
   );
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
+  app.use(
+    '/api/v1/privacy',
+    createPrivacyRouter({ repo, logger, youtubeService, storage: storageAdapter })
+  );
   app.use(
     '/api/v1/publishing',
     createPublishingRouter({ repo, logger, youtubeService, uploadProvider })

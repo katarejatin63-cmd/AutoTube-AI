@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   resolveOutputOrigin,
   type AiProviderStateRecord,
@@ -61,6 +62,7 @@ import {
   TopicIdeaRecord,
   TopicIdeaStatus,
   type UploadJobState,
+  type UserConsentRecord,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
@@ -837,6 +839,62 @@ export function mapRenderJobRow(row: Record<string, unknown>): RenderJobRecord {
   };
 }
 
+export function computeUploadApprovalSnapshotHash(input: {
+  channelId: string;
+  verifiedYoutubeChannelId: string | null;
+  renderJobId: string;
+  outputAssetId: string;
+  thumbnailAssetId: string | null;
+  metadata: YoutubeMetadataInput;
+}): string {
+  const canonical = JSON.stringify({
+    channelId: input.channelId,
+    verifiedYoutubeChannelId: input.verifiedYoutubeChannelId ?? null,
+    renderJobId: input.renderJobId,
+    outputAssetId: input.outputAssetId,
+    thumbnailAssetId: input.thumbnailAssetId ?? null,
+    metadata: {
+      title: input.metadata.title,
+      description: input.metadata.description ?? '',
+      tags: input.metadata.tags ?? [],
+      categoryId: input.metadata.categoryId,
+      defaultLanguage: input.metadata.defaultLanguage,
+      privacyStatus: input.metadata.privacyStatus,
+      publishAt: input.metadata.publishAt ?? null,
+      timezone: input.metadata.timezone,
+      thumbnailAssetId: input.metadata.thumbnailAssetId ?? null,
+      playlistId: input.metadata.playlistId ?? null,
+      madeForKids: Boolean(input.metadata.madeForKids)
+    }
+  });
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+export function mapUserConsentRow(row: Record<string, unknown>): UserConsentRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    channelId: row.channel_id ? String(row.channel_id) : null,
+    policyVersion: String(row.policy_version),
+    youtubeTosAccepted: Boolean(row.youtube_tos_accepted),
+    googlePrivacyAccepted: Boolean(row.google_privacy_accepted),
+    appPrivacyAccepted: Boolean(row.app_privacy_accepted),
+    dataScopeAcknowledged: Boolean(row.data_scope_acknowledged),
+    singleOwnerPersonalAppAcknowledged: Boolean(row.single_owner_personal_app_acknowledged),
+    requestedScopes: parseJsonColumn<string[]>(row.requested_scopes_json, []),
+    uploadPermissionGranted: Boolean(row.upload_permission_granted),
+    publishingMode: String(row.publishing_mode ?? 'approval') as 'approval' | 'autopilot',
+    defaultVisibility: String(row.default_visibility ?? 'private') as YoutubePrivacyStatus,
+    scheduledPublishingAcknowledged: Boolean(row.scheduled_publishing_acknowledged),
+    retentionDays: Number(row.retention_days ?? 90),
+    consentHistory: parseJsonColumn<UserConsentRecord['consentHistory']>(row.consent_history_json, []),
+    consentedAt: toIsoString(row.consented_at),
+    revokedAt: row.revoked_at ? toIsoString(row.revoked_at) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at)
+  };
+}
+
 export function mapYoutubeUploadJobRow(row: Record<string, unknown>): YoutubeUploadJobRecord {
   return {
     id: String(row.id),
@@ -864,6 +922,8 @@ export function mapYoutubeUploadJobRow(row: Record<string, unknown>): YoutubeUpl
     metadataRevision: Number(row.metadata_revision ?? 1),
     approvedByUserId: row.approved_by_user_id ? String(row.approved_by_user_id) : null,
     approvedAt: row.approved_at ? toIsoString(row.approved_at) : null,
+    approvalSnapshotHash: row.approval_snapshot_hash ? String(row.approval_snapshot_hash) : null,
+    approvalTokenUsedAt: row.approval_token_used_at ? toIsoString(row.approval_token_used_at) : null,
     youtubeVideoId: row.youtube_video_id ? String(row.youtube_video_id) : null,
     hasResumableSession: Boolean(row.resumable_session_encrypted),
     bytesUploaded: Number(row.bytes_uploaded ?? 0),

@@ -13,6 +13,7 @@ import {
   type YoutubeUploadJobRecord
 } from '@autotube/shared';
 import type { AppConfig } from '../config.js';
+import { computeUploadApprovalSnapshotHash } from '../db/mappers.js';
 import type { StorageRepository } from '../db/types.js';
 import { decryptSecret, encryptSecret } from '../security/crypto.js';
 import type { StructuredLogger } from '../security/logger.js';
@@ -173,14 +174,15 @@ export class YouTubeUploadProvider {
     const now = params.now ?? new Date();
     const checks: UploadPreconditionCheck[] = [];
 
-    const [channel, renderJob, outputAsset, thumbAsset, quotaSummary] = await Promise.all([
+    const [channel, renderJob, outputAsset, thumbAsset, quotaSummary, consentRecord] = await Promise.all([
       this.repo.getChannelById(userId, uploadJob.channelId),
       this.repo.getRenderJobById(userId, uploadJob.renderJobId),
       this.repo.getMediaAssetById(userId, uploadJob.outputAssetId),
       uploadJob.thumbnailAssetId
         ? this.repo.getMediaAssetById(userId, uploadJob.thumbnailAssetId)
         : Promise.resolve(null),
-      this.youtubeService.getQuotaSummary()
+      this.youtubeService.getQuotaSummary(),
+      this.repo.getUserConsentRecord(userId, uploadJob.channelId)
     ]);
 
     // 1. Render job READY
@@ -231,26 +233,36 @@ export class YouTubeUploadProvider {
       detail: checksumMatches ? actualSha!.slice(0, 16) + '...' : 'Checksum mismatch or missing'
     });
 
-    // 5. Video ownership verified
+    // 5. Video ownership & V1 personal single-owner verified
     const ownershipOk = Boolean(
       channel &&
         renderJob &&
         outputAsset &&
+        uploadJob.userId === userId &&
         channel.userId === userId &&
         renderJob.userId === userId &&
         outputAsset.userId === userId
     );
     checks.push({
       code: 'OWNERSHIP_VERIFIED',
-      label: 'Owner matches channel, render job, and asset',
+      label: 'Single-owner matches channel, render job, and asset',
       passed: ownershipOk,
       detail: ownershipOk ? `Owner ${userId}` : 'Ownership verification failed'
     });
 
-    // 6. Metadata passes official YouTube validation
+    // 6. Metadata, explicit visibility & scheduled publication rules
     const metaParse = YoutubeMetadataSchema.safeParse(uploadJob.metadata);
+    const hasExplicitVisibility =
+      uploadJob.metadata.privacyStatus === 'private' ||
+      uploadJob.metadata.privacyStatus === 'unlisted' ||
+      uploadJob.metadata.privacyStatus === 'public';
+    const previouslyPublished =
+      uploadJob.state === 'PUBLISHED' || uploadJob.verificationEvidence?.privacyStatus === 'public';
     const futureScheduleOk =
-      !uploadJob.metadata.publishAt || Date.parse(uploadJob.metadata.publishAt) > now.getTime() + 30_000;
+      !uploadJob.metadata.publishAt ||
+      (!previouslyPublished &&
+        uploadJob.metadata.privacyStatus === 'private' &&
+        Date.parse(uploadJob.metadata.publishAt) > now.getTime() + 30_000);
     let thumbnailBuffer: Buffer | null = null;
     let thumbOk = true;
     let thumbDetail = 'No custom thumbnail selected';
@@ -278,12 +290,16 @@ export class YouTubeUploadProvider {
     }
     checks.push({
       code: 'METADATA_VALID',
-      label: 'Metadata & optional thumbnail conform to YouTube API v3 rules',
-      passed: metaParse.success && futureScheduleOk && thumbOk,
+      label: 'Metadata, explicit privacyStatus & optional thumbnail conform to YouTube API v3 rules',
+      passed: metaParse.success && hasExplicitVisibility && futureScheduleOk && thumbOk,
       detail: !metaParse.success
         ? metaParse.error.issues.map((i) => i.message).join('; ')
+        : !hasExplicitVisibility
+        ? 'Explicit privacyStatus (private, unlisted, or public) is required'
+        : previouslyPublished && uploadJob.metadata.publishAt
+        ? 'Scheduled publishAt cannot be set on a previously published video'
         : !futureScheduleOk
-        ? 'publishAt timestamp is no longer in the future'
+        ? 'publishAt requires privacyStatus=private and a valid future timestamp'
         : thumbDetail
     });
 
@@ -317,13 +333,46 @@ export class YouTubeUploadProvider {
       detail: scopeOk ? 'Upload scope & valid refresh token active' : 'REQUIRES_AUTHORIZATION: Missing youtube.upload scope or valid token'
     });
 
-    // 9. Publishing permission & live-publishing policy
+    // 9. Persistent owner consent recorded (YouTube ToS, Google Privacy, data scope)
+    const consentOk = Boolean(
+      consentRecord &&
+        !consentRecord.revokedAt &&
+        consentRecord.youtubeTosAccepted &&
+        consentRecord.googlePrivacyAccepted &&
+        consentRecord.appPrivacyAccepted &&
+        consentRecord.dataScopeAcknowledged &&
+        consentRecord.singleOwnerPersonalAppAcknowledged
+    );
+    checks.push({
+      code: 'OWNER_CONSENT_RECORDED',
+      label: 'Persistent YouTube Terms & Privacy consent recorded',
+      passed: consentOk,
+      detail: consentOk
+        ? `Consent policy ${consentRecord!.policyVersion} recorded at ${consentRecord!.consentedAt}`
+        : 'CONSENT_REQUIRED: Owner must accept YouTube Terms of Service, Google Privacy Policy, and data disclosures'
+    });
+
+    // 10. Publishing permission, exact approval snapshot & live-publishing policy
     let modeOk = false;
     let modeDetail = '';
     if (channel && renderJob) {
       if (uploadJob.publishingMode === 'approval') {
-        modeOk = Boolean(uploadJob.approvedByUserId === userId && uploadJob.approvedAt);
-        modeDetail = modeOk ? `Approved by owner at ${uploadJob.approvedAt}` : 'Waiting for explicit owner approval';
+        const expectedSnapshot = computeUploadApprovalSnapshotHash({
+          channelId: uploadJob.channelId,
+          verifiedYoutubeChannelId: uploadJob.verifiedYoutubeChannelId,
+          renderJobId: uploadJob.renderJobId,
+          outputAssetId: uploadJob.outputAssetId,
+          thumbnailAssetId: uploadJob.thumbnailAssetId,
+          metadata: uploadJob.metadata
+        });
+        const snapshotMatches =
+          Boolean(uploadJob.approvalSnapshotHash) && uploadJob.approvalSnapshotHash === expectedSnapshot;
+        modeOk = Boolean(uploadJob.approvedByUserId === userId && uploadJob.approvedAt && snapshotMatches);
+        modeDetail = modeOk
+          ? `Approved exact snapshot by owner at ${uploadJob.approvedAt}`
+          : uploadJob.approvedAt && !snapshotMatches
+          ? 'APPROVAL_INVALIDATED: Metadata or target changed after approval; re-approval required'
+          : 'Waiting for explicit owner approval';
       } else {
         const policy = await this.repo.getAutopilotPolicy(userId, channel.id);
         const dayAgo = new Date(now.getTime() - 24 * 3600_000).toISOString();
@@ -357,7 +406,7 @@ export class YouTubeUploadProvider {
     const liveAllowed = this.config.youtubeLivePublishingEnabled && !devPublicBlocked;
     checks.push({
       code: 'PUBLISHING_AUTHORIZED',
-      label: 'Publishing mode authorization & live-publishing gate active',
+      label: 'Publishing mode authorization, snapshot digest & live gate active',
       passed: modeOk && liveAllowed,
       detail: !this.config.youtubeLivePublishingEnabled
         ? 'YOUTUBE_LIVE_PUBLISHING_ENABLED is false (REQUIRES_AUTHORIZATION)'
@@ -366,7 +415,7 @@ export class YouTubeUploadProvider {
         : modeDetail
     });
 
-    // 10. Quota & policy clear
+    // 11. Quota & policy clear
     const generalNeeded =
       YOUTUBE_QUOTA_COSTS.videosList + (uploadJob.thumbnailAssetId ? YOUTUBE_QUOTA_COSTS.thumbnailsSet : 0);
     const quotaOk =
@@ -395,16 +444,35 @@ export class YouTubeUploadProvider {
   }
 
   private async handleAutopilotFailure(userId: string, uploadJob: YoutubeUploadJobRecord, reason: string): Promise<void> {
+    const quotaOrAuthPause =
+      reason.includes('QUOTA') || reason.includes('REAUTHORIZATION_REQUIRED') || reason.includes('invalid_grant');
+    if (quotaOrAuthPause) {
+      await this.youtubeService.pauseChannelAutopilotSafely(
+        userId,
+        uploadJob.channelId,
+        `Publishing paused: ${reason}`
+      );
+    }
     if (uploadJob.publishingMode !== 'autopilot') return;
     const policy = await this.repo.getAutopilotPolicy(userId, uploadJob.channelId);
-    if (policy && (policy.failureBehavior === 'pause_autopilot' || policy.failureBehavior === 'retry_then_pause')) {
-      await this.repo.setChannelAutomationState(userId, uploadJob.channelId, false, `Autopilot paused after upload failure: ${reason}`);
+    const quotaSummary = await this.youtubeService.getQuotaSummary().catch(() => null);
+    const repeatedFailures = (quotaSummary?.failedUploadAttemptsToday ?? 0) >= 2;
+    if (
+      (policy && (policy.failureBehavior === 'pause_autopilot' || policy.failureBehavior === 'retry_then_pause')) ||
+      repeatedFailures ||
+      quotaOrAuthPause
+    ) {
+      await this.youtubeService.pauseChannelAutopilotSafely(
+        userId,
+        uploadJob.channelId,
+        `Autopilot paused after upload failure: ${reason}`
+      );
       await safeRecordSecurityEvent(this.repo, this.logger, {
-        eventType: 'AUTOPILOT_PAUSED_ON_FAILURE',
+        eventType: quotaOrAuthPause ? 'AUTOPILOT_PAUSED_ON_QUOTA_OR_AUTH' : 'AUTOPILOT_PAUSED_ON_FAILURE',
         severity: 'medium',
         source: 'youtube_upload_provider',
         ipAddress: null,
-        details: { channelId: uploadJob.channelId, uploadJobId: uploadJob.id, reason }
+        details: { channelId: uploadJob.channelId, uploadJobId: uploadJob.id, repeatedFailures, reason }
       });
     }
   }
@@ -414,6 +482,7 @@ export class YouTubeUploadProvider {
     jobId: string;
     workerId: string;
     interruptAfterChunks?: number;
+    approvalToken?: string;
   }): Promise<{ job: YoutubeUploadJobRecord; preconditionReport: UploadPreconditionReport }> {
     const initial = await this.repo.getYoutubeUploadJobById(params.userId, params.jobId);
     if (!initial) {
@@ -427,7 +496,8 @@ export class YouTubeUploadProvider {
 
     if (!report.eligible || !mp4Buffer) {
       const needsApprovalOnly =
-        report.blockingReasons.length === 1 && report.blockingReasons[0]!.includes('approval');
+        report.blockingReasons.length === 1 &&
+        (report.blockingReasons[0]!.includes('approval') || report.blockingReasons[0]!.includes('APPROVAL_INVALIDATED'));
       const targetState = needsApprovalOnly ? 'WAITING_FOR_APPROVAL' : 'BLOCKED';
       const updated = await this.repo.transitionYoutubeUploadJob(initial.id, targetState, {
         actor: params.workerId,
@@ -442,6 +512,40 @@ export class YouTubeUploadProvider {
         await this.handleAutopilotFailure(params.userId, initial, report.blockingReasons[0] ?? 'Precondition failed');
       }
       return { job: updated ?? initial, preconditionReport: report };
+    }
+
+    if (initial.publishingMode === 'approval') {
+      const tokenCheck = await this.repo.verifyAndConsumeYoutubeUploadApprovalToken(params.userId, initial.id, {
+        approvalToken: params.approvalToken,
+        consume: true
+      });
+      if (tokenCheck.status === 'invalid_token' || tokenCheck.status === 'replayed') {
+        await safeRecordSecurityEvent(this.repo, this.logger, {
+          eventType: tokenCheck.status === 'replayed' ? 'APPROVAL_TOKEN_REPLAY_BLOCKED' : 'INVALID_APPROVAL_TOKEN',
+          severity: 'high',
+          source: 'youtube_upload_provider',
+          ipAddress: null,
+          details: { uploadJobId: initial.id, status: tokenCheck.status }
+        });
+        throw new OAuthServiceError(
+          403,
+          tokenCheck.status === 'replayed' ? 'APPROVAL_TOKEN_REPLAYED' : 'INVALID_APPROVAL_TOKEN',
+          tokenCheck.status === 'replayed'
+            ? 'Approval token has already been consumed and cannot be replayed'
+            : 'Provided upload approval token is invalid'
+        );
+      }
+      if (tokenCheck.status === 'missing') {
+        const waiting = await this.repo.transitionYoutubeUploadJob(initial.id, 'WAITING_FOR_APPROVAL', {
+          actor: params.workerId,
+          note: 'Approval token missing; fresh owner approval required',
+          errorCode: 'APPROVAL_REQUIRED',
+          errorMessage: 'Fresh owner approval is required before uploading',
+          workerId: null,
+          leaseExpiresAt: null
+        });
+        return { job: waiting ?? initial, preconditionReport: report };
+      }
     }
 
     let current = initial;
@@ -743,24 +847,31 @@ export class YouTubeUploadProvider {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected upload error';
+      const isQuotaOrAuthBlock =
+        err instanceof OAuthServiceError &&
+        (err.code.includes('QUOTA') || err.code === 'REAUTHORIZATION_REQUIRED' || err.code === 'MISSING_UPLOAD_SCOPE');
       await this.repo.finishYoutubeUploadAttempt(attempt.id, {
         bytesTransferred: bytesOffset,
-        httpStatus: null,
-        status: 'interrupted',
-        errorCode: 'UPLOAD_NETWORK_ERROR',
+        httpStatus: err instanceof OAuthServiceError ? err.statusCode : null,
+        status: isQuotaOrAuthBlock ? 'failed' : 'interrupted',
+        errorCode: err instanceof OAuthServiceError ? err.code : 'UPLOAD_NETWORK_ERROR',
         errorMessage: msg
       });
-      const interrupted = (await this.repo.transitionYoutubeUploadJob(current.id, 'UPLOAD_INTERRUPTED', {
+      const nextErrState = isQuotaOrAuthBlock ? 'BLOCKED' : 'UPLOAD_INTERRUPTED';
+      const transitioned = (await this.repo.transitionYoutubeUploadJob(current.id, nextErrState, {
         actor: params.workerId,
-        note: `Network error during transfer; resumable state preserved`,
+        note: isQuotaOrAuthBlock ? msg : `Network error during transfer; resumable state preserved`,
         bytesUploaded: bytesOffset,
-        errorCode: 'UPLOAD_NETWORK_ERROR',
+        errorCode: err instanceof OAuthServiceError ? err.code : 'UPLOAD_NETWORK_ERROR',
         errorMessage: msg,
         incrementRetry: true,
         workerId: null,
         leaseExpiresAt: null
       }))!;
-      return { job: interrupted, preconditionReport: report };
+      if (isQuotaOrAuthBlock) {
+        await this.handleAutopilotFailure(params.userId, transitioned, msg);
+      }
+      return { job: transitioned, preconditionReport: report };
     }
   }
 

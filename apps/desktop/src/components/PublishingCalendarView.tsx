@@ -73,6 +73,8 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingApproveJob, setPendingApproveJob] = useState<YoutubeUploadJobRecord | null>(null);
+  const [approvalTokens, setApprovalTokens] = useState<Record<string, string>>({});
 
   const selectedChannel = useMemo(
     () => channels.find((c) => c.id === selectedChannelId) ?? null,
@@ -379,11 +381,11 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
               onClick={() =>
                 void runJobAction(
                   () => apiClient.updateUploadMetadata(selectedJob.id, buildMetadataFromForm()),
-                  'Saved new metadata revision.'
+                  'Saved new metadata revision (any prior owner approval has been invalidated).'
                 )
               }
             >
-              Save Metadata Revision (#{selectedJob.metadataRevision + 1})
+              Save Metadata Revision (#{selectedJob.metadataRevision + 1} — invalidates approval)
             </button>
           )}
         </div>
@@ -440,9 +442,12 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
                             type="button"
                             className="btn primary"
                             disabled={busy}
-                            onClick={() => void runJobAction(() => apiClient.approveUploadJob(j.id), 'Approved upload job.')}
+                            onClick={() => {
+                              setPendingApproveJob(j);
+                              setSelectedJobId(j.id);
+                            }}
                           >
-                            <CheckCircle2 size={12} /> Approve Upload
+                            <CheckCircle2 size={12} /> Review & Approve
                           </button>
                         )}
                         {(j.state === 'QUEUED' || j.state === 'UPLOAD_INTERRUPTED' || j.state === 'UPLOAD_RESUMING') && (
@@ -450,7 +455,12 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
                             type="button"
                             className="btn primary"
                             disabled={busy}
-                            onClick={() => void runJobAction(() => apiClient.uploadJobNow(j.id, false), 'Executed upload step.')}
+                            onClick={() =>
+                              void runJobAction(
+                                () => apiClient.uploadJobNow(j.id, false, approvalTokens[j.id]),
+                                'Executed upload step.'
+                              )
+                            }
                           >
                             <Play size={12} /> Upload Now
                           </button>
@@ -502,6 +512,80 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {pendingApproveJob && (
+          <div className="card" style={{ marginTop: 14, border: '1px solid #38bdf8' }}>
+            <h4 className="card-title" style={{ marginBottom: 8 }}>
+              Explicit Pre-Upload Confirmation Summary (Revision #{pendingApproveJob.metadataRevision})
+            </h4>
+            <p className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+              Review the exact metadata below before confirming upload approval. Any subsequent material change invalidates this approval.
+            </p>
+            <div className="table-wrap" style={{ marginBottom: 10 }}>
+              <table>
+                <tbody>
+                  <tr>
+                    <td><strong>Target Channel</strong></td>
+                    <td className="mono">
+                      {channels.find((c) => c.id === pendingApproveJob.channelId)?.verifiedChannelTitle ??
+                        channels.find((c) => c.id === pendingApproveJob.channelId)?.channelName ??
+                        pendingApproveJob.channelId}{' '}
+                      ({pendingApproveJob.verifiedYoutubeChannelId ?? 'UNVERIFIED'})
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><strong>Video Title</strong></td>
+                    <td>{pendingApproveJob.metadata.title}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Description</strong></td>
+                    <td className="muted">{pendingApproveJob.metadata.description || '(empty)'}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Thumbnail Asset</strong></td>
+                    <td className="mono">{pendingApproveJob.thumbnailAssetId ?? 'Default YouTube frame'}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Explicit Visibility</strong></td>
+                    <td className="mono">{pendingApproveJob.metadata.privacyStatus}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Publication Schedule</strong></td>
+                    <td className="mono">
+                      {pendingApproveJob.metadata.publishAt
+                        ? `${pendingApproveJob.metadata.publishAt} (${pendingApproveJob.metadata.timezone})`
+                        : 'Immediate after upload verification (no publishAt)'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy}
+                onClick={() =>
+                  void runJobAction(async () => {
+                    const res = await apiClient.approveUploadJob(
+                      pendingApproveJob.id,
+                      pendingApproveJob.metadataRevision
+                    );
+                    if (res.approvalToken) {
+                      setApprovalTokens((prev) => ({ ...prev, [pendingApproveJob.id]: res.approvalToken! }));
+                    }
+                    setPendingApproveJob(null);
+                    return res;
+                  }, 'Confirmed exact upload summary and approved job.')
+                }
+              >
+                <CheckCircle2 size={14} /> Confirm Exact Summary & Approve Upload
+              </button>
+              <button type="button" className="btn" onClick={() => setPendingApproveJob(null)}>
+                Cancel Review
+              </button>
+            </div>
           </div>
         )}
       </div>

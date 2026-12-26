@@ -10,11 +10,14 @@ import type {
   ClaimVerificationRecord,
   ClaimVerificationStatus,
   ConnectionStatus,
+  ConsentAcceptanceInput,
   ContentCandidateRecord,
   ContentCandidateStatus,
   CreateChannelMemorySchema,
   CreateTaskInput,
   DashboardOverviewResponse,
+  DataDeletionCategory,
+  DataDeletionResult,
   FfprobeQaReport,
   GenerationHistoryRecord,
   MediaAssetOrigin,
@@ -28,6 +31,7 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  PrivacyInventorySummary,
   PublicationScheduleState,
   RefreshTokenStatus,
   RenderFormat,
@@ -61,6 +65,7 @@ import type {
   TopicIdeaRecord,
   TopicIdeaStatus,
   UploadJobState,
+  UserConsentRecord,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
@@ -851,7 +856,12 @@ export interface StorageRepository {
     userId: string,
     jobId: string,
     approvedAtIso: string
-  ): Promise<YoutubeUploadJobRecord | null>;
+  ): Promise<{ job: YoutubeUploadJobRecord; approvalToken: string } | null>;
+  verifyAndConsumeYoutubeUploadApprovalToken(
+    userId: string,
+    jobId: string,
+    options: { approvalToken?: string; consume: boolean }
+  ): Promise<{ status: 'ok' | 'invalid_token' | 'replayed' | 'missing' }>;
   transitionYoutubeUploadJob(
     jobId: string,
     nextState: UploadJobState,
@@ -914,4 +924,21 @@ export interface StorageRepository {
     filters?: { channelId?: string }
   ): Promise<YoutubePublicationScheduleRecord[]>;
   getYoutubePublicationScheduleByUploadJob(uploadJobId: string): Promise<YoutubePublicationScheduleRecord | null>;
+
+  // Phase 7.1: Compliance, Consent & Owner Data Retention / Deletion
+  getUserConsentRecord(userId: string, channelId?: string | null): Promise<UserConsentRecord | null>;
+  upsertUserConsentRecord(
+    userId: string,
+    input: ConsentAcceptanceInput & { policyVersion: string }
+  ): Promise<UserConsentRecord>;
+  revokeUserConsentRecord(userId: string, channelId?: string | null): Promise<void>;
+  getPrivacyInventory(userId: string): Promise<PrivacyInventorySummary>;
+  deleteOwnerData(
+    userId: string,
+    input: { categories: DataDeletionCategory[]; channelId?: string }
+  ): Promise<{
+    counts: Record<string, number>;
+    deletedObjectKeys: string[];
+    preservedAuditEventsCount: number;
+  }>;
 }

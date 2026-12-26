@@ -1,21 +1,27 @@
-# API_DOCUMENTATION.md — Cloud API Contracts (Phase 7)
+# API_DOCUMENTATION.md — Cloud API Contracts (Phase 7.1)
 
 Base path: `/api/v1` (plus `/api/health`).
 - Owner routes: `Authorization: Bearer <sessionToken>`.
 - Bootstrap: `X-Bootstrap-Token` | Worker: `X-Worker-Token` | Scheduler: `X-Scheduler-Token`.
 - Global JSON body limit: `100 KB`. Route-scoped caps apply **strictly** to `POST /api/v1/media/assets/upload` (`7 MB`) and `POST /api/v1/workers/render-jobs/:id/upload-output` (`65 MB`).
 
-## YouTube Publishing & Scheduling (`/api/v1/publishing`) *(Owner Auth — Phase 7)*
+## Privacy, Disclosures, Persistent Consent & Data Deletion (`/api/v1/privacy`) *(Phase 7.1)*
+- `GET /api/v1/privacy/disclosures` — Returns YouTube Terms of Service (`https://www.youtube.com/t/terms`), Google Privacy Policy (`https://policies.google.com/privacy`), data accessed/stored/external providers, OAuth scopes, retention policy, and V1 single-owner personal app disclosure.
+- `GET /api/v1/privacy/consent` & `PUT /api/v1/privacy/consent` *(Owner Auth)* — Inspects or saves persistent consent (`user_consent_records`) covering ToS/Privacy, scopes, publishing mode, default visibility, scheduled publication acknowledgement, and retention days.
+- `GET /api/v1/privacy/inventory` *(Owner Auth)* — Inspects stored counts across channel profiles, connected OAuth vaults, analytics, memory, scripts/projects, media/render assets, upload jobs/schedules, and preserved security audit logs.
+- `POST /api/v1/privacy/delete` *(Owner Auth)* — Requires explicit `"DELETE SELECTED DATA"` phrase; deletes selected categories + storage files cleanly, attempts remote OAuth revocation on `oauth_tokens` / `channel_profile`, and preserves redacted `security_events` audit logs.
+
+## YouTube Publishing & Scheduling (`/api/v1/publishing`) *(Owner Auth — Phase 7 & 7.1)*
 - `GET /api/v1/publishing/quota` — Returns Midnight-PT quota summary (`usedUnitsToday`, `dailyLimit`, `remainingUnits`, `uploadCallsToday`, `uploadDailyBucketLimit`, `uploadBucketRemaining`, `quotaWindowResetAt`) and OAuth config status.
 - `GET /api/v1/publishing/autopilot/:channelId` — Returns channel profile, bound `AutopilotPolicy`, and current 24h / 7d upload counts.
-- `PUT /api/v1/publishing/autopilot/:channelId` — Updates bounded `AutopilotPolicy`; rejects `enabled: true` unless `channel.publishingMode === 'autopilot'` and verified `CONNECTED` channel (`youtube.upload`).
+- `PUT /api/v1/publishing/autopilot/:channelId` — Updates bounded `AutopilotPolicy`; rejects `enabled: true` unless `channel.publishingMode === 'autopilot'`, verified `CONNECTED` channel (`youtube.upload`), and active saved owner consent (`CONSENT_REQUIRED`).
 - `POST /api/v1/publishing/autopilot/:channelId/pause` — Emergency pause (`automationActive = false`, `autopilot.enabled = false`).
-- `GET /api/v1/publishing/jobs` & `GET /api/v1/publishing/jobs/:jobId` — Lists or inspects upload jobs, metadata revisions, `bytesUploaded`/`totalBytes`, schedule record, attempts, event log, and fresh 10-point `preconditions` (never exposes `resumableSessionEncrypted` or tokens).
-- `POST /api/v1/publishing/jobs` — Creates an idempotent upload job from a `READY` render (`WAITING_FOR_APPROVAL` in Approval Mode; or `QUEUED` under verified Autopilot).
-- `PATCH /api/v1/publishing/jobs/:jobId/metadata` — Saves validated metadata revision (`YoutubeMetadataSchema`).
-- `POST /api/v1/publishing/jobs/:jobId/schedule` — Sets IANA timezone schedule (`scheduledDate`, `scheduledTime`, `timezone`), rejects invalid/past dates, forces `privacyStatus = 'private'` + `publishAt` UTC ISO-8601.
-- `POST /api/v1/publishing/jobs/:jobId/approve` — Explicit owner approval; queues job (`QUEUED`) and optionally executes/dispatches upload.
-- `POST /api/v1/publishing/jobs/:jobId/upload-now` / `pause` / `cancel` / `retry` / `verify` — Triggers immediate execution, pauses active upload, cancels job/schedule, retries `FAILED`/`BLOCKED`/`UPLOAD_INTERRUPTED`, or runs separate `videos.list` verification.
+- `GET /api/v1/publishing/jobs` & `GET /api/v1/publishing/jobs/:jobId` — Lists or inspects upload jobs, metadata revisions, `bytesUploaded`/`totalBytes`, schedule record, attempts, event log, and fresh 11-point `preconditions` (never exposes `resumableSessionEncrypted` or tokens).
+- `POST /api/v1/publishing/jobs` — Creates an idempotent upload job from a `READY` render (`WAITING_FOR_APPROVAL` in Approval Mode; or `QUEUED` under verified consented Autopilot); requires explicit `privacyStatus`.
+- `PATCH /api/v1/publishing/jobs/:jobId/metadata` — Saves validated metadata revision (`YoutubeMetadataSchema`, explicit `privacyStatus`), **invalidates any previous approval** (`WAITING_FOR_APPROVAL`, clears `approvalSnapshotHash` & single-use `approvalToken`), and audits `YOUTUBE_UPLOAD_APPROVAL_INVALIDATED`.
+- `POST /api/v1/publishing/jobs/:jobId/schedule` — Sets IANA timezone schedule, rejects invalid/past/duplicate dates & already-published videos (`409 ALREADY_PUBLISHED`), forces `privacyStatus = 'private'` + `publishAt` UTC ISO-8601, and invalidates any prior pre-upload approval.
+- `POST /api/v1/publishing/jobs/:jobId/approve` — Requires `{ confirmedSummary: true }` (plus optional `expectedMetadataRevision`) and active saved owner consent (`CONSENT_REQUIRED`); binds `approvalSnapshotHash` & returns single-use `approvalToken`.
+- `POST /api/v1/publishing/jobs/:jobId/upload-now` / `pause` / `cancel` / `retry` / `verify` — Enforces approval snapshot + single-use `approvalToken` non-replay (`403 APPROVAL_TOKEN_REPLAYED`), executes resumable upload, pauses/cancels/retries, or runs separate `videos.list` verification.
 
 ## Video Studio & Render Queue (`/api/v1/renders`) *(Owner Auth — Phase 6)*
 - `GET /api/v1/renders/profiles` — Lists `ECO` and `STANDARD` profiles, supported formats/transitions/motions/subtitle styles, storage summary, and policy flags (`localProductionRenderingAllowed: false`, `remoteCloudWorkerVerified: false`).

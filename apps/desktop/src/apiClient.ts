@@ -6,9 +6,12 @@ import type {
   ChannelMemoryRecord,
   ChannelRecord,
   ClaimVerificationRecord,
+  ConsentAcceptanceInput,
   ContentCandidateRecord,
   ContentCandidateStatus,
   DashboardOverviewResponse,
+  DataDeletionCategory,
+  DataDeletionResult,
   GenerationHistoryRecord,
   HealthStatusResponse,
   MediaAssetRecord,
@@ -19,6 +22,7 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  PrivacyInventorySummary,
   RenderFormat,
   RenderJobRecord,
   RenderProfileName,
@@ -43,6 +47,7 @@ import type {
   TopicSimilarityCheckResult,
   UploadJobState,
   UploadPreconditionReport,
+  UserConsentRecord,
   UserSummary,
   VideoFormat,
   VideoProjectRecord,
@@ -898,18 +903,18 @@ export const apiClient = {
       payload
     ),
 
-  approveUploadJob: (jobId: string) =>
-    request<{ job: YoutubeUploadJobRecord; preconditionReport: UploadPreconditionReport }>(
+  approveUploadJob: (jobId: string, expectedMetadataRevision?: number) =>
+    request<{ job: YoutubeUploadJobRecord; approvalToken?: string; preconditionReport: UploadPreconditionReport }>(
       'POST',
       `/api/v1/publishing/jobs/${jobId}/approve`,
-      {}
+      { confirmedSummary: true, expectedMetadataRevision }
     ),
 
-  uploadJobNow: (jobId: string, queueOnly = false) =>
+  uploadJobNow: (jobId: string, queueOnly = false, approvalToken?: string) =>
     request<{ job: YoutubeUploadJobRecord; preconditionReport: UploadPreconditionReport; queued?: boolean }>(
       'POST',
       `/api/v1/publishing/jobs/${jobId}/upload-now`,
-      { queueOnly }
+      { queueOnly, ...(approvalToken ? { approvalToken } : {}) }
     ),
 
   pauseUploadJob: (jobId: string) =>
@@ -926,5 +931,55 @@ export const apiClient = {
       'POST',
       `/api/v1/publishing/jobs/${jobId}/verify`,
       {}
-    )
+    ),
+
+  // Phase 7.1: Compliance, Privacy, Persistent Consent & Owner Data Deletion
+  getPrivacyDisclosures: () =>
+    request<{
+      policyVersion: string;
+      applicationModel: string;
+      externalLinks: { youtubeTermsOfService: string; googlePrivacyPolicy: string };
+      youtubeApiServicesNotice: string;
+      dataAccessed: string[];
+      requestedOAuthScopes: Array<{ scope: string; purpose: string }>;
+      tokenProtection: string;
+      storedData: string[];
+      processingPurpose: string;
+      externalProvidersReceivingData: string[];
+      dataRetention: string;
+      externalDeletionLimitation: string;
+    }>('GET', '/api/v1/privacy/disclosures', undefined, false),
+
+  getPrivacyConsent: (channelId?: string) =>
+    request<{
+      consent: UserConsentRecord | null;
+      youtubeTermsOfServiceUrl: string;
+      googlePrivacyPolicyUrl: string;
+      policyVersion: string;
+    }>('GET', `/api/v1/privacy/consent${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ''}`),
+
+  savePrivacyConsent: (payload: ConsentAcceptanceInput) =>
+    request<{ consent: UserConsentRecord }>('PUT', '/api/v1/privacy/consent', payload),
+
+  getPrivacyInventory: () =>
+    request<{
+      inventory: PrivacyInventorySummary;
+      channels: Array<{
+        id: string;
+        channelName: string;
+        channelId: string | null;
+        connectionStatus: string;
+        grantedScopes: string[];
+        publishingMode: string;
+        automationActive: boolean;
+      }>;
+      consent: UserConsentRecord | null;
+    }>('GET', '/api/v1/privacy/inventory'),
+
+  deleteOwnerData: (payload: {
+    categories: DataDeletionCategory[];
+    channelId?: string;
+    confirmPhrase: string;
+    reason?: string;
+  }) => request<DataDeletionResult>('POST', '/api/v1/privacy/delete', payload)
 };

@@ -147,6 +147,16 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
+  ipcMain.handle('desktop:open-policy-url', async (_event, rawUrl: string) => {
+    const allowed = new Set(['https://www.youtube.com/t/terms', 'https://policies.google.com/privacy']);
+    const parsed = new URL(rawUrl).toString();
+    if (!allowed.has(parsed)) {
+      throw new Error('Only official YouTube Terms or Google Privacy Policy URLs may be opened');
+    }
+    await shell.openExternal(parsed);
+    return { ok: true };
+  });
+
   ipcMain.handle(
     'desktop:api-request',
     async (

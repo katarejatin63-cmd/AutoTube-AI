@@ -13,6 +13,8 @@
 5. **Local Electron Preview Size Cap (`25 MB`):**
    - `desktop:api-request-binary` caps in-app preview buffering at `25 MB` to protect Electron memory.
 6. **Live Google OAuth 2.0, Live YouTube Uploading, Semantic Embeddings & Executable Skills:**
-   - `GOOGLE_CLIENT_ID`/`SECRET`/`REDIRECT_URI` remain unconfigured (`REQUIRES AUTHORIZATION`) and `YOUTUBE_LIVE_PUBLISHING_ENABLED=false` by default, keeping live YouTube uploading and publication scheduling disabled until credentials + consent/verification are configured. Apps in Google Testing mode also expire refresh tokens after 7 days (`REAUTHORIZATION_REQUIRED`).
+   - `GOOGLE_CLIENT_ID`/`SECRET`/`REDIRECT_URI` remain unconfigured (`REQUIRES AUTHORIZATION`) and `YOUTUBE_LIVE_PUBLISHING_ENABLED=false` by default, keeping live YouTube uploading and publication scheduling disabled until credentials + persistent consent + Google OAuth verification are configured. Apps in Google Testing mode expire refresh tokens after 7 days (`REAUTHORIZATION_REQUIRED`, automatically pausing Autopilot/automation).
    - Direct `playlistItems.insert` assignment is safely deferred (stored as `playlistDeferredNote`) because `youtube.upload` scope excludes playlist write permissions.
+   - Deleting local records or revoking OAuth in AutoTube AI does not delete videos already uploaded/published inside Google LLC / YouTube systems; those must be removed directly in YouTube Studio.
+   - **V1 Single-Owner Restriction:** Multi-user/SaaS YouTube uploading cannot reuse V1's single-owner personal OAuth authorization model without separate legal entity review & Google OAuth verification.
    - `SemanticEmbeddingAdapter` remains `NOT_CONFIGURED`; executable third-party GitHub skills remain blocked (`disabled_executable`).

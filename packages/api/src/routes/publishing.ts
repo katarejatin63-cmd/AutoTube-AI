@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  ApproveUploadSchema,
   AutopilotPolicySchema,
   CreateUploadJobSchema,
   SchedulePublicationSchema,
@@ -11,6 +12,7 @@ import {
   type UploadJobState
 } from '@autotube/shared';
 import type { StorageRepository } from '../db/types.js';
+import { computeUploadApprovalSnapshotHash } from '../db/mappers.js';
 import { GoogleYouTubeService, OAuthServiceError } from '../integrations/googleYouTubeService.js';
 import {
   convertScheduleToUtcIso,
@@ -102,6 +104,23 @@ export function createPublishingRouter({
           res.status(403).json({
             error: 'MISSING_UPLOAD_SCOPE',
             message: `Autopilot requires granted Google OAuth scope ${YOUTUBE_UPLOAD_SCOPE}`
+          });
+          return;
+        }
+        const consent = await repo.getUserConsentRecord(req.authUser!.id, channelId);
+        if (
+          !consent ||
+          consent.revokedAt ||
+          !consent.youtubeTosAccepted ||
+          !consent.googlePrivacyAccepted ||
+          !consent.appPrivacyAccepted ||
+          !consent.dataScopeAcknowledged ||
+          !consent.singleOwnerPersonalAppAcknowledged
+        ) {
+          res.status(409).json({
+            error: 'CONSENT_REQUIRED',
+            message:
+              'Autopilot requires saved YouTube Terms, Google Privacy Policy, and personal single-owner consent in Privacy & Terms'
           });
           return;
         }
@@ -242,6 +261,22 @@ export function createPublishingRouter({
       let note = 'Created in Approval Mode (waiting for explicit owner approval)';
 
       if (payload.publishingMode === 'autopilot') {
+        const consent = await repo.getUserConsentRecord(req.authUser!.id, channel.id);
+        if (
+          !consent ||
+          consent.revokedAt ||
+          !consent.youtubeTosAccepted ||
+          !consent.googlePrivacyAccepted ||
+          !consent.appPrivacyAccepted ||
+          !consent.dataScopeAcknowledged ||
+          !consent.singleOwnerPersonalAppAcknowledged
+        ) {
+          res.status(409).json({
+            error: 'CONSENT_REQUIRED',
+            message: 'Autopilot upload jobs require active YouTube Terms & Privacy consent'
+          });
+          return;
+        }
         const policy = await repo.getAutopilotPolicy(req.authUser!.id, channel.id);
         const now = new Date();
         const [dailyCount, weeklyCount] = await Promise.all([
@@ -331,7 +366,21 @@ export function createPublishingRouter({
       if (!payload) return;
 
       const updated = await repo.updateYoutubeUploadMetadata(req.authUser!.id, existing.id, payload.metadata);
-      res.json({ job: updated });
+      if (existing.approvedAt || existing.approvedByUserId || existing.approvalSnapshotHash) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'YOUTUBE_UPLOAD_APPROVAL_INVALIDATED',
+          severity: 'medium',
+          source: 'publishing_api',
+          ipAddress: req.ip ?? null,
+          details: {
+            uploadJobId: existing.id,
+            previousRevision: existing.metadataRevision,
+            newRevision: updated?.metadataRevision ?? existing.metadataRevision + 1,
+            reason: 'material_metadata_change'
+          }
+        });
+      }
+      res.json({ job: updated, approvalInvalidated: Boolean(existing.approvedAt || existing.approvalSnapshotHash) });
     })
   );
 
@@ -343,8 +392,15 @@ export function createPublishingRouter({
         res.status(404).json({ error: 'NOT_FOUND', message: 'Upload job not found' });
         return;
       }
-      if (existing.state === 'PUBLISHED' || existing.state === 'CANCELLED') {
-        res.status(409).json({ error: 'INVALID_STATE', message: `Cannot schedule job in state ${existing.state}` });
+      if (
+        existing.state === 'PUBLISHED' ||
+        existing.state === 'CANCELLED' ||
+        existing.verificationEvidence?.privacyStatus === 'public'
+      ) {
+        res.status(409).json({
+          error: 'ALREADY_PUBLISHED',
+          message: `Cannot schedule publication for job in state ${existing.state} or previously published video`
+        });
         return;
       }
       const payload = parseBody(SchedulePublicationSchema, req.body, res);
@@ -390,6 +446,19 @@ export function createPublishingRouter({
       const updatedJob = existing.youtubeVideoId
         ? existing
         : await repo.updateYoutubeUploadMetadata(req.authUser!.id, existing.id, nextMeta);
+      if (!existing.youtubeVideoId && (existing.approvedAt || existing.approvalSnapshotHash)) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'YOUTUBE_UPLOAD_APPROVAL_INVALIDATED',
+          severity: 'medium',
+          source: 'publishing_api',
+          ipAddress: req.ip ?? null,
+          details: {
+            uploadJobId: existing.id,
+            reason: 'publication_schedule_changed_pre_upload',
+            scheduledUtcAt
+          }
+        });
+      }
 
       const schedule = await repo.upsertYoutubePublicationSchedule({
         userId: req.authUser!.id,
@@ -419,6 +488,38 @@ export function createPublishingRouter({
         res.status(404).json({ error: 'NOT_FOUND', message: 'Upload job not found' });
         return;
       }
+      const payload = parseBody(ApproveUploadSchema, req.body, res);
+      if (!payload) return;
+
+      if (
+        payload.expectedMetadataRevision !== undefined &&
+        payload.expectedMetadataRevision !== existing.metadataRevision
+      ) {
+        res.status(409).json({
+          error: 'STALE_METADATA_REVISION',
+          message: `Metadata changed (expected revision ${payload.expectedMetadataRevision}, actual ${existing.metadataRevision}); review latest summary before approving`
+        });
+        return;
+      }
+
+      const consent = await repo.getUserConsentRecord(req.authUser!.id, existing.channelId);
+      if (
+        !consent ||
+        consent.revokedAt ||
+        !consent.youtubeTosAccepted ||
+        !consent.googlePrivacyAccepted ||
+        !consent.appPrivacyAccepted ||
+        !consent.dataScopeAcknowledged ||
+        !consent.singleOwnerPersonalAppAcknowledged
+      ) {
+        res.status(409).json({
+          error: 'CONSENT_REQUIRED',
+          message:
+            'Persistent owner consent (YouTube Terms, Google Privacy Policy, and data disclosures) must be saved before approving uploads'
+        });
+        return;
+      }
+
       if (existing.state !== 'WAITING_FOR_APPROVAL' && existing.state !== 'BLOCKED') {
         res.status(409).json({
           error: 'INVALID_STATE',
@@ -427,15 +528,16 @@ export function createPublishingRouter({
         return;
       }
 
-      const approved = await repo.approveYoutubeUploadJob(
+      const approvalResult = await repo.approveYoutubeUploadJob(
         req.authUser!.id,
         existing.id,
         new Date().toISOString()
       );
-      if (!approved) {
+      if (!approvalResult) {
         res.status(404).json({ error: 'NOT_FOUND', message: 'Upload job not found' });
         return;
       }
+      const { job: approved, approvalToken } = approvalResult;
 
       // Queue paired cloud worker task so Cloudflare Cron dispatches a worker
       if (!approved.taskId) {
@@ -456,11 +558,17 @@ export function createPublishingRouter({
         severity: 'info',
         source: 'publishing_api',
         ipAddress: req.ip ?? null,
-        details: { uploadJobId: approved.id, channelId: approved.channelId, title: approved.metadata.title }
+        details: {
+          uploadJobId: approved.id,
+          channelId: approved.channelId,
+          verifiedYoutubeChannelId: approved.verifiedYoutubeChannelId,
+          metadataRevision: approved.metadataRevision,
+          approvalSnapshotHash: approved.approvalSnapshotHash
+        }
       });
 
       const { report } = await uploadProvider.checkPreconditions({ userId: req.authUser!.id, uploadJob: approved });
-      res.json({ job: approved, preconditionReport: report });
+      res.json({ job: approved, approvalToken, preconditionReport: report });
     })
   );
 
@@ -475,12 +583,47 @@ export function createPublishingRouter({
       const payload = parseBody(TriggerUploadExecutionSchema, req.body ?? {}, res);
       if (!payload) return;
 
-      if (existing.publishingMode === 'approval' && existing.approvedByUserId !== req.authUser!.id) {
-        res.status(403).json({
-          error: 'APPROVAL_REQUIRED',
-          message: 'Owner approval is required before uploading in Approval Mode'
+      if (existing.publishingMode === 'approval') {
+        const expectedSnapshot = computeUploadApprovalSnapshotHash({
+          channelId: existing.channelId,
+          verifiedYoutubeChannelId: existing.verifiedYoutubeChannelId,
+          renderJobId: existing.renderJobId,
+          outputAssetId: existing.outputAssetId,
+          thumbnailAssetId: existing.thumbnailAssetId,
+          metadata: existing.metadata
         });
-        return;
+        if (
+          existing.approvedByUserId !== req.authUser!.id ||
+          !existing.approvalSnapshotHash ||
+          existing.approvalSnapshotHash !== expectedSnapshot
+        ) {
+          res.status(403).json({
+            error: 'APPROVAL_REQUIRED',
+            message: 'Fresh owner approval matching current metadata snapshot is required before uploading'
+          });
+          return;
+        }
+        const tokenCheck = await repo.verifyAndConsumeYoutubeUploadApprovalToken(req.authUser!.id, existing.id, {
+          approvalToken: payload.approvalToken,
+          consume: false
+        });
+        if (tokenCheck.status === 'replayed' || tokenCheck.status === 'invalid_token') {
+          await safeRecordSecurityEvent(repo, logger, {
+            eventType: tokenCheck.status === 'replayed' ? 'APPROVAL_TOKEN_REPLAY_BLOCKED' : 'INVALID_APPROVAL_TOKEN',
+            severity: 'high',
+            source: 'publishing_api',
+            ipAddress: req.ip ?? null,
+            details: { uploadJobId: existing.id, status: tokenCheck.status }
+          });
+          res.status(403).json({
+            error: tokenCheck.status === 'replayed' ? 'APPROVAL_TOKEN_REPLAYED' : 'INVALID_APPROVAL_TOKEN',
+            message:
+              tokenCheck.status === 'replayed'
+                ? 'Approval token has already been used and cannot be replayed'
+                : 'Invalid upload approval token'
+          });
+          return;
+        }
       }
 
       if (payload.queueOnly) {
@@ -496,13 +639,22 @@ export function createPublishingRouter({
         return;
       }
 
-      const result = await uploadProvider.executeResumableUpload({
-        userId: req.authUser!.id,
-        jobId: existing.id,
-        workerId: `owner-api-${req.authUser!.id.slice(0, 8)}`
-      });
-      const statusCode = result.job.state === 'BLOCKED' || result.job.state === 'FAILED' ? 409 : 200;
-      res.status(statusCode).json(result);
+      try {
+        const result = await uploadProvider.executeResumableUpload({
+          userId: req.authUser!.id,
+          jobId: existing.id,
+          workerId: `owner-api-${req.authUser!.id.slice(0, 8)}`,
+          approvalToken: payload.approvalToken
+        });
+        const statusCode = result.job.state === 'BLOCKED' || result.job.state === 'FAILED' ? 409 : 200;
+        res.status(statusCode).json(result);
+      } catch (err) {
+        if (err instanceof OAuthServiceError) {
+          res.status(err.statusCode).json({ error: err.code, message: err.message });
+          return;
+        }
+        throw err;
+      }
     })
   );
 

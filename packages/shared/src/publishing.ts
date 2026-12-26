@@ -2,6 +2,10 @@ import { z } from 'zod';
 
 export const YOUTUBE_READONLY_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
 export const YOUTUBE_UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+export const YOUTUBE_TERMS_OF_SERVICE_URL = 'https://www.youtube.com/t/terms';
+export const GOOGLE_PRIVACY_POLICY_URL = 'https://policies.google.com/privacy';
+export const AUTOTUBE_POLICY_VERSION = '2026-12-26-v1';
+export const DATA_DELETION_CONFIRM_PHRASE = 'DELETE SELECTED DATA';
 
 export const YOUTUBE_QUOTA_COSTS = {
   channelsList: 1,
@@ -116,7 +120,7 @@ export const YoutubeMetadataSchema = z
       .trim()
       .regex(/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/, 'defaultLanguage must be a valid BCP-47 tag')
       .default('en'),
-    privacyStatus: YoutubePrivacyStatusSchema.default('private'),
+    privacyStatus: YoutubePrivacyStatusSchema,
     publishAt: z.string().datetime({ offset: true }).nullable().optional(),
     timezone: z
       .string()
@@ -199,9 +203,17 @@ export const SchedulePublicationSchema = z.object({
   timezone: z.string().trim().refine(isValidIanaTimezone, 'Invalid IANA timezone')
 });
 
+export const ApproveUploadSchema = z.object({
+  confirmedSummary: z.literal(true, {
+    errorMap: () => ({ message: 'Explicit pre-upload summary confirmation (confirmedSummary: true) is required' })
+  }),
+  expectedMetadataRevision: z.number().int().min(1).optional()
+});
+
 export const TriggerUploadExecutionSchema = z.object({
   chunkSizeBytes: z.number().int().min(262_144).max(16 * 1024 * 1024).default(1024 * 1024),
-  queueOnly: z.boolean().default(false)
+  queueOnly: z.boolean().default(false),
+  approvalToken: z.string().trim().min(16).max(256).optional()
 });
 
 export interface UploadPreconditionCheck {
@@ -242,6 +254,8 @@ export interface YoutubeUploadJobRecord {
   metadataRevision: number;
   approvedByUserId: string | null;
   approvedAt: string | null;
+  approvalSnapshotHash: string | null;
+  approvalTokenUsedAt: string | null;
   youtubeVideoId: string | null;
   hasResumableSession: boolean;
   bytesUploaded: number;
@@ -319,4 +333,110 @@ export interface YoutubeQuotaSummary {
   quotaExhausted: boolean;
   quotaWindowStartIso: string;
   nextResetAtIso: string;
+}
+
+// Phase 7.1: Compliance, User Consent & Data Retention / Deletion Contracts
+export const DATA_DELETION_CATEGORIES = [
+  'channel_profile',
+  'analytics_data',
+  'channel_memory',
+  'scripts_and_projects',
+  'media_and_video_assets',
+  'publishing_history',
+  'oauth_tokens'
+] as const;
+
+export type DataDeletionCategory = (typeof DATA_DELETION_CATEGORIES)[number];
+export const DataDeletionCategorySchema = z.enum(DATA_DELETION_CATEGORIES);
+
+export const ConsentAcceptanceInputSchema = z.object({
+  channelId: z.string().uuid().nullable().optional(),
+  youtubeTosAccepted: z.literal(true, {
+    errorMap: () => ({ message: 'Must accept YouTube Terms of Service (https://www.youtube.com/t/terms)' })
+  }),
+  googlePrivacyAccepted: z.literal(true, {
+    errorMap: () => ({ message: 'Must acknowledge Google Privacy Policy (https://policies.google.com/privacy)' })
+  }),
+  appPrivacyAccepted: z.literal(true, {
+    errorMap: () => ({ message: 'Must accept AutoTube AI Privacy Policy & Terms of Service' })
+  }),
+  dataScopeAcknowledged: z.literal(true, {
+    errorMap: () => ({ message: 'Must acknowledge YouTube API data collection, encryption, and provider disclosure' })
+  }),
+  singleOwnerPersonalAppAcknowledged: z.literal(true, {
+    errorMap: () => ({ message: 'Must acknowledge V1 personal single-owner YouTube API project restrictions' })
+  }),
+  requestedScopes: z.array(z.string().trim().min(1).max(200)).min(1).max(10).default([YOUTUBE_READONLY_SCOPE]),
+  uploadPermissionGranted: z.boolean().default(false),
+  publishingMode: z.enum(['approval', 'autopilot']).default('approval'),
+  defaultVisibility: YoutubePrivacyStatusSchema.default('private'),
+  scheduledPublishingAcknowledged: z.boolean().default(true),
+  retentionDays: z.number().int().min(7).max(3650).default(90)
+});
+
+export type ConsentAcceptanceInput = z.infer<typeof ConsentAcceptanceInputSchema>;
+
+export interface UserConsentRecord {
+  id: string;
+  userId: string;
+  channelId: string | null;
+  policyVersion: string;
+  youtubeTosAccepted: boolean;
+  googlePrivacyAccepted: boolean;
+  appPrivacyAccepted: boolean;
+  dataScopeAcknowledged: boolean;
+  singleOwnerPersonalAppAcknowledged: boolean;
+  requestedScopes: string[];
+  uploadPermissionGranted: boolean;
+  publishingMode: 'approval' | 'autopilot';
+  defaultVisibility: YoutubePrivacyStatus;
+  scheduledPublishingAcknowledged: boolean;
+  retentionDays: number;
+  consentHistory: Array<{
+    policyVersion: string;
+    consentedAt: string;
+    requestedScopes: string[];
+    uploadPermissionGranted: boolean;
+    publishingMode: 'approval' | 'autopilot';
+    retentionDays: number;
+  }>;
+  consentedAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DeleteOwnerDataInputSchema = z.object({
+  channelId: z.string().uuid().optional(),
+  categories: z.array(DataDeletionCategorySchema).min(1).max(7),
+  confirmPhrase: z.literal(DATA_DELETION_CONFIRM_PHRASE, {
+    errorMap: () => ({ message: `Confirmation phrase must equal "${DATA_DELETION_CONFIRM_PHRASE}"` })
+  }),
+  reason: z.string().trim().min(3).max(300).optional()
+});
+
+export type DeleteOwnerDataInput = z.infer<typeof DeleteOwnerDataInputSchema>;
+
+export interface PrivacyInventorySummary {
+  channelsCount: number;
+  verifiedConnectedChannelsCount: number;
+  analyticsCount: number;
+  channelMemoryCount: number;
+  scriptsAndProjectsCount: number;
+  mediaAssetsCount: number;
+  renderJobsCount: number;
+  uploadJobsCount: number;
+  schedulesCount: number;
+  activeUploadLockCount: number;
+  storedOAuthTokenChannelsCount: number;
+  retainedSecurityAuditCount: number;
+  retentionDays: number;
+}
+
+export interface DataDeletionResult {
+  deletedCategories: DataDeletionCategory[];
+  counts: Record<string, number>;
+  remoteTokenRevocations: Array<{ channelId: string; remoteRevoked: boolean }>;
+  preservedAuditEventsCount: number;
+  externalDeletionLimitation: string;
 }
