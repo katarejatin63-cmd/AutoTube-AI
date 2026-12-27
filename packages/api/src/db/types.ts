@@ -1,4 +1,5 @@
 import type {
+  ActiveSessionSummary,
   AiProviderStateRecord,
   AiUsageRecord,
   AnalyticsDataFreshness,
@@ -19,6 +20,7 @@ import type {
   ClaimVerificationStatus,
   ConnectionStatus,
   ConsentAcceptanceInput,
+  CredentialAccessAuditRecord,
   ContentCandidateRecord,
   ContentCandidateStatus,
   CreateChannelMemorySchema,
@@ -44,6 +46,8 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  NetworkProtectionPolicyInput,
+  NetworkProtectionPolicyRecord,
   PrivacyInventorySummary,
   ProviderSelectionPolicyInput,
   ProviderSelectionPolicyRecord,
@@ -63,6 +67,8 @@ import type {
   ScriptSection,
   ScriptVersionRecord,
   SecurityEventRecord,
+  SecurityEmergencyStateRecord,
+  SecurityThreatAlertRecord,
   SkillCategory,
   SkillChangeEntry,
   SkillDependencyRecord,
@@ -80,6 +86,7 @@ import type {
   TaskEventRecord,
   TaskRecord,
   TaskState,
+  ThreatSeverity,
   TopicIdeaRecord,
   TopicIdeaStatus,
   UploadJobState,
@@ -1139,4 +1146,40 @@ export interface StorageRepository {
     result: string;
   }): Promise<ProviderSwitchEventRecord>;
   listProviderSwitchEvents(userId: string, limit?: number): Promise<ProviderSwitchEventRecord[]>;
+
+  // Phase 9: AutoTube Shield Advanced Security, Emergency Mode & Auditing
+  getEmergencySecurityState(): Promise<SecurityEmergencyStateRecord>;
+  saveEmergencySecurityState(state: Omit<SecurityEmergencyStateRecord, 'updatedAt'>): Promise<SecurityEmergencyStateRecord>;
+  pauseAllAutopilotForUser(userId: string, reason: string): Promise<number>;
+  getNetworkProtectionPolicy(): Promise<NetworkProtectionPolicyRecord>;
+  saveNetworkProtectionPolicy(input: NetworkProtectionPolicyInput): Promise<NetworkProtectionPolicyRecord>;
+  recordCredentialAccessAudit(input: {
+    userId: string;
+    credentialId: string;
+    requestingService: string;
+    accessPurpose: string;
+    authorizationDecision: 'allow' | 'deny';
+    result: 'succeeded' | 'denied' | 'failed';
+    correlationId?: string | null;
+  }): Promise<CredentialAccessAuditRecord>;
+  listCredentialAccessAudits(userId: string, limit?: number): Promise<CredentialAccessAuditRecord[]>;
+  listUserSessions(userId: string, currentTokenHash?: string): Promise<ActiveSessionSummary[]>;
+  revokeSessionById(userId: string, sessionId: string, revokedAtIso: string): Promise<boolean>;
+  revokeOtherSessions(userId: string, keepTokenHash: string, revokedAtIso: string): Promise<number>;
+  upsertSecurityThreatAlert(input: {
+    ruleId: string;
+    category: string;
+    severity: ThreatSeverity;
+    title: string;
+    summary: string;
+    occurrenceCount: number;
+    actor?: string | null;
+    targetResource?: string | null;
+    evidence: Record<string, unknown>;
+  }): Promise<SecurityThreatAlertRecord>;
+  listSecurityThreatAlerts(limit?: number): Promise<SecurityThreatAlertRecord[]>;
+  updateSecurityThreatAlertStatus(
+    alertId: string,
+    status: 'open' | 'acknowledged' | 'resolved'
+  ): Promise<SecurityThreatAlertRecord | null>;
 }

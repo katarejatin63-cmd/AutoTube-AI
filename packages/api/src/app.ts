@@ -33,7 +33,10 @@ import { createYoutubeRouter } from './routes/youtube.js';
 import type { MediaProviderRegistry } from './media/providers.js';
 import { createArtifactStorageAdapter, type ArtifactStorageAdapter } from './storage/artifactStorage.js';
 import type { SkillFetchLike } from './skills/githubSkillInspector.js';
+import { EmergencyControlService } from './security/emergencyControl.js';
 import { StructuredLogger } from './security/logger.js';
+import { NetworkProtectionService } from './security/networkProtection.js';
+import { ThreatMonitorService } from './security/threatMonitor.js';
 import {
   attachCorrelationAndLogging,
   createShieldRateLimiters,
@@ -88,7 +91,12 @@ export function createApp({
     app.set('trust proxy', config.trustProxy);
   }
 
+  const networkProtection = new NetworkProtectionService({ config, repo, logger });
+  const threatMonitor = new ThreatMonitorService(repo);
+  const emergencyControl = new EmergencyControlService({ repo, logger });
+
   app.use(attachCorrelationAndLogging(logger));
+  app.use(networkProtection.requestFilterMiddleware());
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -108,9 +116,11 @@ export function createApp({
           return;
         }
         if (config.allowedOrigins.includes(origin)) {
+          networkProtection.recordCorsDecision(origin, false);
           callback(null, true);
           return;
         }
+        networkProtection.recordCorsDecision(origin, true);
         callback(new CorsOriginError(origin));
       },
       credentials: false,
@@ -140,6 +150,28 @@ export function createApp({
   });
 
   const { globalLimiter, authLimiter } = createShieldRateLimiters(config, repo, logger);
+  const oauthLimiter = networkProtection.createEndpointLimiter('oauth', 30);
+  const vaultLimiter = networkProtection.createEndpointLimiter('vault', 40);
+  const skillsLimiter = networkProtection.createEndpointLimiter('skills', 30);
+  const mediaUploadLimiter = networkProtection.createEndpointLimiter('media_upload', 60);
+  const publishingLimiter = networkProtection.createEndpointLimiter('publishing', 60);
+  const deletionLimiter = networkProtection.createEndpointLimiter('data_deletion', 10);
+  const securityLimiter = networkProtection.createEndpointLimiter('security', 60);
+
+  const emergencyGuardByMethod = (
+    blockKey: 'newUploads' | 'newCredentialChanges' | 'newSkillExecutions' | 'newExternalIntegrations' | 'newWorkerDispatches',
+    blockedMethods: string[]
+  ) => {
+    const mw = emergencyControl.middleware(blockKey);
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (blockedMethods.includes(req.method.toUpperCase())) {
+        void mw(req as AuthenticatedRequest, res, next);
+        return;
+      }
+      next();
+    };
+  };
+
   app.use('/api/', globalLimiter);
 
   app.get(
@@ -193,6 +225,13 @@ export function createApp({
   });
   app.use(
     '/api/v1/media',
+    (req, res, next) => {
+      if (req.method === 'POST' && req.path === '/assets/upload') {
+        mediaUploadLimiter(req, res, next);
+        return;
+      }
+      next();
+    },
     createMediaRouter({
       config,
       repo,
@@ -201,8 +240,19 @@ export function createApp({
       providers: mediaProviders
     })
   );
-  app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
-  app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
+  app.use(
+    '/api/v1/skills',
+    skillsLimiter,
+    (req, res, next) => {
+      if (req.method === 'POST' && !req.path.endsWith('/deactivate')) {
+        void emergencyControl.middleware('newSkillExecutions')(req as AuthenticatedRequest, res, next);
+        return;
+      }
+      next();
+    },
+    createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway })
+  );
+  app.use('/api/v1/youtube', oauthLimiter, createYoutubeRouter(repo, logger, youtubeService));
   const analyticsService = new YouTubeAnalyticsService({
     repo,
     youtubeService,
@@ -226,6 +276,19 @@ export function createApp({
   );
   app.use(
     '/api/v1/integrations',
+    (req, res, next) => {
+      if (req.path.startsWith('/vault')) {
+        vaultLimiter(req, res, () => {
+          if (['POST', 'PUT', 'DELETE'].includes(req.method.toUpperCase())) {
+            void emergencyControl.middleware('newCredentialChanges')(req as AuthenticatedRequest, res, next);
+            return;
+          }
+          next();
+        });
+        return;
+      }
+      next();
+    },
     createIntegrationsRouter({
       config,
       repo,
@@ -236,17 +299,51 @@ export function createApp({
   );
   app.use(
     '/api/v1/privacy',
+    (req, res, next) => {
+      if (req.method === 'POST' && req.path === '/delete') {
+        deletionLimiter(req, res, next);
+        return;
+      }
+      next();
+    },
     createPrivacyRouter({ repo, logger, youtubeService, storage: storageAdapter })
   );
   app.use(
     '/api/v1/publishing',
+    publishingLimiter,
+    emergencyGuardByMethod('newUploads', ['POST', 'PUT', 'PATCH']),
     createPublishingRouter({ repo, logger, youtubeService, uploadProvider })
   );
   app.use('/api/v1/tasks', createTasksRouter(repo, logger));
   app.use('/api/v1/renders', createRendersRouter({ repo, logger, storage: storageAdapter }));
-  app.use('/api/v1/workers', createWorkersRouter(config, repo, logger, storageAdapter, uploadProvider));
-  app.use('/api/v1/scheduler', createSchedulerRouter(config, repo, logger, storageAdapter));
-  app.use('/api/v1/shield', createShieldRouter(repo, logger));
+  app.use(
+    '/api/v1/workers',
+    (req, res, next) => {
+      if (
+        req.method === 'POST' &&
+        (req.path === '/lease' ||
+          req.path === '/media-jobs/lease' ||
+          req.path === '/render-jobs/lease' ||
+          req.path === '/upload-jobs/lease' ||
+          /^\/upload-jobs\/[^/]+\/process$/.test(req.path))
+      ) {
+        void emergencyControl.middleware('newWorkerDispatches')(req as AuthenticatedRequest, res, next);
+        return;
+      }
+      next();
+    },
+    createWorkersRouter(config, repo, logger, storageAdapter, uploadProvider)
+  );
+  app.use(
+    '/api/v1/scheduler',
+    emergencyGuardByMethod('newWorkerDispatches', ['POST']),
+    createSchedulerRouter(config, repo, logger, storageAdapter)
+  );
+  app.use(
+    '/api/v1/shield',
+    securityLimiter,
+    createShieldRouter(repo, logger, { networkProtection, threatMonitor, emergencyControl })
+  );
 
   app.get(
     '/api/v1/overview',

@@ -5,6 +5,7 @@ import type { AiProviderGateway } from '../ai/aiGateway.js';
 import type { AppConfig } from '../config.js';
 import type { StorageRepository } from '../db/types.js';
 import type { StructuredLogger } from '../security/logger.js';
+import { detectPromptInjectionSignals } from '../security/promptInjectionGuard.js';
 import {
   requireOwnerAuth,
   safeRecordSecurityEvent,
@@ -358,6 +359,24 @@ export function createSkillsRouter({
           execution: blockedRecord
         });
         return;
+      }
+
+      const injectionCheck = detectPromptInjectionSignals(
+        `${payload.taskInput}\n${skill.description ?? ''}\n${skill.manifest.instructions ?? ''}`
+      );
+      if (injectionCheck.flagged) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'PROMPT_INJECTION_SIGNAL_DETECTED',
+          severity: 'high',
+          source: 'autotube_shield_skills',
+          ipAddress: req.ip ?? null,
+          details: {
+            skillId: skill.id,
+            skillName: skill.skillName,
+            riskScore: injectionCheck.riskScore,
+            matchedCategories: injectionCheck.matchedCategories
+          }
+        });
       }
 
       let channel = null;

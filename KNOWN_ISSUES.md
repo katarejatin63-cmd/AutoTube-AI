@@ -22,3 +22,8 @@
    - Targeted YouTube Analytics API v2 `reports.query` requests do not reliably return `impressions` or `impressionCtr`; those require separate **YouTube Reporting API** bulk reach jobs (not yet provisioned). AutoTube AI stores and displays them honestly as `null` (`Unavailable (API)`).
    - Because live Google OAuth (`yt-analytics.readonly`), GitHub PAT, OpenRouter, and Gemini API keys are unconfigured/gated (`AI_EXTERNAL_PROVIDERS_VERIFIED=false`), Phase 8 analytics sync and provider health probes are verified against mocked transports only.
    - `rotateAllVaultKeys` keeps the old key in the in-memory `fallbackKeyring` only for the running process; operators must update `TOKEN_ENCRYPTION_KEY` in their cloud deployment secret manager before restarting the API.
+8. **Cloud Network Firewall, Edge WAF, Penetration Testing & Single-Process Rate Limits (Phase 9):**
+   - Cloud L3/L4 firewalls, Render/Cloudflare Edge WAF rules, live HTTPS TLS termination, and database backup/recovery drills remain **`UNVERIFIED`** because no remote cloud deployment exists yet.
+   - Express in-memory rate limiters and runtime block counters reset on API restart; multi-instance deployments require shared edge/Redis rate-limit storage.
+   - Threat monitoring and prompt-injection detection use **deterministic rules only** (NOT AI/ML anomaly detection); novel obfuscated injections or volumetric DDoS require external cloud-edge protection and independent backend policy enforcement.
+   - Automated tests verify implemented controls but do **not** constitute third-party penetration testing or formal security certification.

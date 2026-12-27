@@ -9,6 +9,7 @@ import {
   AutopilotPolicySchema,
   redactSensitiveData,
   redactString,
+  type ActiveSessionSummary,
   type AiProviderStateRecord,
   type AiUsageRecord,
   type AnalyticsDataFreshness,
@@ -29,6 +30,7 @@ import {
   type ClaimVerificationStatus,
   type ConnectionStatus,
   type ConsentAcceptanceInput,
+  type CredentialAccessAuditRecord,
   type ContentCandidateRecord,
   type ContentCandidateStatus,
   type CreateChannelMemorySchema,
@@ -53,6 +55,8 @@ import {
   type MediaValidationReport,
   type MemoryCategory,
   type MemoryConfirmationStatus,
+  type NetworkProtectionPolicyInput,
+  type NetworkProtectionPolicyRecord,
   type PrivacyInventorySummary,
   type ProviderSelectionPolicyInput,
   type ProviderSelectionPolicyRecord,
@@ -72,6 +76,8 @@ import {
   type ScriptSection,
   type ScriptVersionRecord,
   type SecurityEventRecord,
+  type SecurityEmergencyStateRecord,
+  type SecurityThreatAlertRecord,
   type SkillCategory,
   type SkillChangeEntry,
   type SkillDependencyRecord,
@@ -89,6 +95,7 @@ import {
   type TaskEventRecord,
   type TaskRecord,
   type TaskState,
+  type ThreatSeverity,
   type TopicIdeaRecord,
   type TopicIdeaStatus,
   type UploadJobState,
@@ -156,6 +163,16 @@ import {
   mapVideoAnalyticsRow
 } from './phase8Mappers.js';
 import { SQLITE_PHASE8_SCHEMA_SQL } from './sqlitePhase8Schema.js';
+import {
+  defaultEmergencyState,
+  defaultNetworkPolicy,
+  mapCredentialAccessAuditRow,
+  mapEmergencyStateRow,
+  mapNetworkPolicyRow,
+  mapSessionSummaryRow,
+  mapThreatAlertRow
+} from './phase9Mappers.js';
+import { SQLITE_PHASE9_SCHEMA_SQL } from './sqlitePhase9Schema.js';
 import type {
   BootstrapResult,
   ChannelOAuthSecretRow,
@@ -861,6 +878,7 @@ export class SqliteDevRepository implements StorageRepository {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(SQLITE_SCHEMA_SQL);
     this.db.exec(SQLITE_PHASE8_SCHEMA_SQL);
+    this.db.exec(SQLITE_PHASE9_SCHEMA_SQL);
     // Ensure older local dev SQLite files receive Phase 1.1 lease columns idempotently
     const cols = this.db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
     const existingNames = new Set(cols.map((c) => c.name));
@@ -5761,5 +5779,237 @@ export class SqliteDevRepository implements StorageRepository {
       .prepare(`SELECT * FROM provider_switch_events WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`)
       .all(userId, limit) as Record<string, unknown>[];
     return rows.map(mapProviderSwitchEventRow);
+  }
+
+  // ===== PHASE 9: AUTOTUBE SHIELD ADVANCED SECURITY =====
+
+  async getEmergencySecurityState(): Promise<SecurityEmergencyStateRecord> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM security_emergency_state WHERE id = 'singleton'`)
+      .get() as Record<string, unknown> | undefined;
+    return row ? mapEmergencyStateRow(row) : defaultEmergencyState();
+  }
+
+  async saveEmergencySecurityState(
+    state: Omit<SecurityEmergencyStateRecord, 'updatedAt'>
+  ): Promise<SecurityEmergencyStateRecord> {
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO security_emergency_state (
+          id, active, activated_at, activated_by, reason, in_progress_policy, blocks_json,
+          paused_autopilot_channels, recovered_at, recovered_by, recovery_note, updated_at
+        ) VALUES ('singleton',?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          active = excluded.active,
+          activated_at = excluded.activated_at,
+          activated_by = excluded.activated_by,
+          reason = excluded.reason,
+          in_progress_policy = excluded.in_progress_policy,
+          blocks_json = excluded.blocks_json,
+          paused_autopilot_channels = excluded.paused_autopilot_channels,
+          recovered_at = excluded.recovered_at,
+          recovered_by = excluded.recovered_by,
+          recovery_note = excluded.recovery_note,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        state.active ? 1 : 0,
+        state.activatedAt,
+        state.activatedBy,
+        state.reason ? redactString(state.reason) : null,
+        state.inProgressPolicy,
+        JSON.stringify(state.blocks),
+        state.pausedAutopilotChannels,
+        state.recoveredAt,
+        state.recoveredBy,
+        state.recoveryNote ? redactString(state.recoveryNote) : null,
+        now
+      );
+    return this.getEmergencySecurityState();
+  }
+
+  async pauseAllAutopilotForUser(userId: string, reason: string): Promise<number> {
+    const safeReason = redactString(reason).slice(0, 300);
+    const channels = this.getDb()
+      .prepare(`SELECT id FROM youtube_channels WHERE user_id = ?`)
+      .all(userId) as Array<{ id: string }>;
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const ch of channels) {
+      const row = this.getDb()
+        .prepare(`SELECT autopilot_policy_json FROM automation_settings WHERE channel_id = ?`)
+        .get(ch.id) as { autopilot_policy_json?: string } | undefined;
+      const existing = AutopilotPolicySchema.parse(parseJsonColumn(row?.autopilot_policy_json ?? null, {}));
+      const updated = { ...existing, enabled: false };
+      this.getDb()
+        .prepare(
+          `UPDATE automation_settings
+           SET active = 0, paused_reason = ?, autopilot_policy_json = ?, updated_at = ?
+           WHERE channel_id = ?`
+        )
+        .run(safeReason, JSON.stringify(updated), now, ch.id);
+      count++;
+    }
+    return count;
+  }
+
+  async getNetworkProtectionPolicy(): Promise<NetworkProtectionPolicyRecord> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM security_network_policies WHERE id = 'singleton'`)
+      .get() as Record<string, unknown> | undefined;
+    return row ? mapNetworkPolicyRow(row) : defaultNetworkPolicy();
+  }
+
+  async saveNetworkProtectionPolicy(input: NetworkProtectionPolicyInput): Promise<NetworkProtectionPolicyRecord> {
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO security_network_policies (
+          id, ip_blocklist_json, ip_allowlist_json, blocked_methods_json,
+          suspicious_threshold_per_min, high_risk_limits_json, request_timeout_ms, updated_at
+        ) VALUES ('singleton',?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          ip_blocklist_json = excluded.ip_blocklist_json,
+          ip_allowlist_json = excluded.ip_allowlist_json,
+          blocked_methods_json = excluded.blocked_methods_json,
+          suspicious_threshold_per_min = excluded.suspicious_threshold_per_min,
+          high_risk_limits_json = excluded.high_risk_limits_json,
+          request_timeout_ms = excluded.request_timeout_ms,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        JSON.stringify(input.ipBlocklist),
+        JSON.stringify(input.ipAllowlist),
+        JSON.stringify(input.blockedMethods),
+        input.suspiciousThresholdPerMin,
+        JSON.stringify(input.highRiskLimits),
+        input.requestTimeoutMs,
+        now
+      );
+    return this.getNetworkProtectionPolicy();
+  }
+
+  async recordCredentialAccessAudit(
+    input: Parameters<StorageRepository['recordCredentialAccessAudit']>[0]
+  ): Promise<CredentialAccessAuditRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO credential_access_audit (
+          id, user_id, credential_id, requesting_service, access_purpose,
+          authorization_decision, result, correlation_id, created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.credentialId,
+        input.requestingService,
+        redactString(input.accessPurpose).slice(0, 240),
+        input.authorizationDecision,
+        input.result,
+        input.correlationId ?? null,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM credential_access_audit WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
+    return mapCredentialAccessAuditRow(row);
+  }
+
+  async listCredentialAccessAudits(userId: string, limit = 100): Promise<CredentialAccessAuditRecord[]> {
+    const clamped = Math.max(1, Math.min(limit, 200));
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM credential_access_audit WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, clamped) as Record<string, unknown>[];
+    return rows.map(mapCredentialAccessAuditRow);
+  }
+
+  async listUserSessions(userId: string, currentTokenHash?: string): Promise<ActiveSessionSummary[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`)
+      .all(userId) as Record<string, unknown>[];
+    return rows.map((r) => mapSessionSummaryRow(r, currentTokenHash));
+  }
+
+  async revokeSessionById(userId: string, sessionId: string, revokedAtIso: string): Promise<boolean> {
+    const res = this.getDb()
+      .prepare(`UPDATE sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`)
+      .run(revokedAtIso, sessionId, userId);
+    return Number(res.changes) > 0;
+  }
+
+  async revokeOtherSessions(userId: string, keepTokenHash: string, revokedAtIso: string): Promise<number> {
+    const res = this.getDb()
+      .prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL`)
+      .run(revokedAtIso, userId, keepTokenHash);
+    return Number(res.changes);
+  }
+
+  async upsertSecurityThreatAlert(
+    input: Parameters<StorageRepository['upsertSecurityThreatAlert']>[0]
+  ): Promise<SecurityThreatAlertRecord> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const safeEvidence = redactSensitiveData(input.evidence);
+    this.getDb()
+      .prepare(
+        `INSERT INTO security_threat_alerts (
+          id, rule_id, category, severity, title, summary, occurrence_count,
+          actor, target_resource, evidence_json, status, detected_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?)
+        ON CONFLICT(rule_id) DO UPDATE SET
+          severity = excluded.severity,
+          title = excluded.title,
+          summary = excluded.summary,
+          occurrence_count = excluded.occurrence_count,
+          actor = excluded.actor,
+          target_resource = excluded.target_resource,
+          evidence_json = excluded.evidence_json,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        input.ruleId,
+        input.category,
+        input.severity,
+        redactString(input.title),
+        redactString(input.summary),
+        input.occurrenceCount,
+        input.actor ?? null,
+        input.targetResource ?? null,
+        JSON.stringify(safeEvidence),
+        now,
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM security_threat_alerts WHERE rule_id = ?`)
+      .get(input.ruleId) as Record<string, unknown>;
+    return mapThreatAlertRow(row);
+  }
+
+  async listSecurityThreatAlerts(limit = 100): Promise<SecurityThreatAlertRecord[]> {
+    const clamped = Math.max(1, Math.min(limit, 200));
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM security_threat_alerts ORDER BY updated_at DESC LIMIT ?`)
+      .all(clamped) as Record<string, unknown>[];
+    return rows.map(mapThreatAlertRow);
+  }
+
+  async updateSecurityThreatAlertStatus(
+    alertId: string,
+    status: 'open' | 'acknowledged' | 'resolved'
+  ): Promise<SecurityThreatAlertRecord | null> {
+    const now = new Date().toISOString();
+    const res = this.getDb()
+      .prepare(`UPDATE security_threat_alerts SET status = ?, updated_at = ? WHERE id = ?`)
+      .run(status, now, alertId);
+    if (Number(res.changes) === 0) return null;
+    const row = this.getDb()
+      .prepare(`SELECT * FROM security_threat_alerts WHERE id = ?`)
+      .get(alertId) as Record<string, unknown>;
+    return mapThreatAlertRow(row);
   }
 }

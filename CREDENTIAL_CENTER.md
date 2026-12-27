@@ -42,3 +42,5 @@ Supported via `POST /api/v1/integrations/vault/:integrationId/upload` (raw uploa
 6. **Feature Dependencies** — live mapping across 9 core features.
 7. **Security Audit** — integration-filtered AutoTube Shield `security_events`.
 8. **Pricing & Quotas** — INR 0 governance table with `lastPricingVerifiedDate`.
+
+> **Phase 9 Hardening:** Vault mutations (`POST`/`PUT`/`DELETE` on `/api/v1/integrations/vault*`) are protected by dedicated rate limiting (`vaultPerWindow`) and halted immediately (`423 EMERGENCY_MODE_ACTIVE`) whenever AutoTube Shield Emergency Mode is active. See [AUTOTUBE_SHIELD.md](AUTOTUBE_SHIELD.md) and [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md).

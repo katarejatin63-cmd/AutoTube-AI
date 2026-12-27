@@ -1,6 +1,6 @@
 # THIRD_PARTY_LICENSES.md — Dependencies, Skills & Assets
 
-Maintained per Section 29 & Section 30. Every dependency was verified for permissive/zero-cost licensing and Windows compatibility before installation. **No new npm packages were added in Phases 3, 4, 4.1, 5A, 6, 6.1, 7, 7.1, or 8.** All Phase 5A–8 media header parsers, SVG sanitizer, SRT/VTT engine, FFmpeg composers, resumable YouTube uploader, Analytics v2 client, key-versioned AES-256-GCM Credential Vault, and failover engine use pure TypeScript and Node.js built-ins (`node:crypto`, `node:zlib`).
+Maintained per Section 29 & Section 30. Every dependency was verified for permissive/zero-cost licensing and Windows compatibility before installation. **No new npm packages were added in Phases 3, 4, 4.1, 5A, 6, 6.1, 7, 7.1, 8, or 9.** All Phase 5A–9 media header parsers, SVG sanitizer, SRT/VTT engine, FFmpeg composers, resumable YouTube uploader, Analytics v2 client, key-versioned AES-256-GCM Credential Vault, failover engine, and AutoTube Shield firewall/threat/emergency services use pure TypeScript and Node.js built-ins (`node:crypto`, `node:zlib`).
 
 ## Workspace Runtime & Build Dependencies
 - `typescript` (`^5.8.2`) — Apache-2.0

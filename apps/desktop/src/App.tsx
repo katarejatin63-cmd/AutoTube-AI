@@ -384,7 +384,11 @@ export function App() {
           )}
 
           {section === 'shield' && (
-            <ShieldView shieldStatus={shieldData.shieldStatus} events={shieldData.events} />
+            <ShieldView
+              shieldStatus={shieldData.shieldStatus}
+              events={shieldData.events}
+              onRefreshDashboard={refreshDashboardData}
+            />
           )}
 
           {section === 'privacy' && (

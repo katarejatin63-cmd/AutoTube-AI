@@ -1,4 +1,5 @@
 import type {
+  ActiveSessionSummary,
   AiProviderStatus,
   AiUsageRecord,
   AnalyticsDashboardSummary,
@@ -11,9 +12,11 @@ import type {
   ChannelMemoryRecord,
   ChannelRecord,
   ClaimVerificationRecord,
+  CloudSecurityChecklistItem,
   ConsentAcceptanceInput,
   ContentCandidateRecord,
   ContentCandidateStatus,
+  CredentialAccessAuditRecord,
   CredentialHistoryRecord,
   DashboardOverviewResponse,
   DataDeletionCategory,
@@ -31,6 +34,8 @@ import type {
   MediaValidationReport,
   MemoryCategory,
   MemoryConfirmationStatus,
+  NetworkProtectionPolicyInput,
+  NetworkProtectionPolicyRecord,
   PrivacyInventorySummary,
   ProviderSelectionPolicyInput,
   ProviderSelectionPolicyRecord,
@@ -45,7 +50,10 @@ import type {
   SceneMotion,
   ScriptSection,
   ScriptVersionRecord,
+  SecurityEmergencyStateRecord,
   SecurityEventRecord,
+  SecurityLayerStatus,
+  SecurityThreatAlertRecord,
   SkillCategory,
   SkillExecutionRecord,
   SkillRecord,
@@ -295,6 +303,101 @@ export const apiClient = {
       shieldStatus: Record<string, string>;
       events: SecurityEventRecord[];
     }>('GET', `/api/v1/shield/events?limit=${limit}`),
+
+  // Phase 9: AutoTube Shield Advanced Security Dashboard & Controls
+  getShieldOverview: () =>
+    request<{
+      emergency: SecurityEmergencyStateRecord;
+      layers: SecurityLayerStatus[];
+      metrics: Record<string, number>;
+      permissions: string[];
+      recentAlerts: SecurityThreatAlertRecord[];
+      recentEvents: SecurityEventRecord[];
+      detectionDisclosure: string;
+    }>('GET', '/api/v1/shield/overview'),
+
+  getShieldNetwork: () =>
+    request<{
+      policy: NetworkProtectionPolicyRecord;
+      metrics: {
+        totalRequestsObserved: number;
+        blockedIpRequests: number;
+        blockedMethodRequests: number;
+        rateLimitedRequests: number;
+        suspiciousOriginHits: number;
+        timedOutRequests: number;
+        recentOrigins: Array<{ origin: string; blocked: boolean; count: number; lastSeenAt: string }>;
+      } | null;
+      layers: SecurityLayerStatus[];
+      recentBlockedEvents: SecurityEventRecord[];
+    }>('GET', '/api/v1/shield/network'),
+
+  saveShieldNetworkPolicy: (payload: NetworkProtectionPolicyInput) =>
+    request<{ policy: NetworkProtectionPolicyRecord }>('PUT', '/api/v1/shield/network/policy', payload),
+
+  getShieldCredentials: () =>
+    request<{
+      credentials: StoredCredentialSummary[];
+      accessAudits: CredentialAccessAuditRecord[];
+      history: CredentialHistoryRecord[];
+      keyStorageDisclosure: string;
+    }>('GET', '/api/v1/shield/credentials'),
+
+  getShieldSkills: () =>
+    request<{
+      skills: SkillRecord[];
+      disabledExecutableCount: number;
+      executionPolicy: string;
+      executions: SkillExecutionRecord[];
+      securityEvents: SecurityEventRecord[];
+    }>('GET', '/api/v1/shield/skills'),
+
+  getShieldWorkers: () =>
+    request<{
+      workers: WorkerHeartbeatRecord[];
+      securityEvents: SecurityEventRecord[];
+    }>('GET', '/api/v1/shield/workers'),
+
+  listShieldSessions: () =>
+    request<{ sessions: ActiveSessionSummary[] }>('GET', '/api/v1/shield/sessions'),
+
+  revokeShieldSession: (sessionId: string) =>
+    request<{ ok: boolean }>('POST', `/api/v1/shield/sessions/${encodeURIComponent(sessionId)}/revoke`, {}),
+
+  revokeOtherShieldSessions: () =>
+    request<{ ok: boolean; revokedCount: number }>('POST', '/api/v1/shield/sessions/revoke-others', {}),
+
+  listShieldAlerts: () =>
+    request<{ alerts: SecurityThreatAlertRecord[]; detectionMode: string }>('GET', '/api/v1/shield/alerts'),
+
+  evaluateShieldAlerts: () =>
+    request<{ alerts: SecurityThreatAlertRecord[]; evaluatedAt: string; detectionMode: string }>(
+      'POST',
+      '/api/v1/shield/alerts/evaluate',
+      {}
+    ),
+
+  updateShieldAlertStatus: (alertId: string, status: 'open' | 'acknowledged' | 'resolved') =>
+    request<{ alert: SecurityThreatAlertRecord }>(
+      'POST',
+      `/api/v1/shield/alerts/${encodeURIComponent(alertId)}/status`,
+      { status }
+    ),
+
+  activateEmergencyMode: (payload: {
+    reason: string;
+    inProgressPolicy: 'checkpoint_and_pause' | 'cancel_queued';
+  }) =>
+    request<{ emergency: SecurityEmergencyStateRecord }>('POST', '/api/v1/shield/emergency/activate', payload),
+
+  recoverEmergencyMode: (payload: { confirmPhrase: string; recoveryNote: string }) =>
+    request<{ emergency: SecurityEmergencyStateRecord }>('POST', '/api/v1/shield/emergency/recover', payload),
+
+  getShieldChecklist: () =>
+    request<{ checklist: CloudSecurityChecklistItem[]; layers: SecurityLayerStatus[] }>(
+      'GET',
+      '/api/v1/shield/checklist'
+    ),
 
   getYoutubeOAuthConfigStatus: () =>
     request<YoutubeOAuthConfigStatus>('GET', '/api/v1/youtube/oauth/config-status'),

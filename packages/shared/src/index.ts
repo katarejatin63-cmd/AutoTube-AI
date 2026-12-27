@@ -6,3 +6,4 @@ export * from './publishing.js';
 export * from './rendering.js';
 export * from './analytics.js';
 export * from './integrations.js';
+export * from './shield.js';

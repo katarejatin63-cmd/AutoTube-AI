@@ -1,5 +1,7 @@
 import {
+  ALLOWED_CREDENTIAL_CALLERS,
   INTEGRATION_CATALOGUE,
+  type AllowedCredentialCaller,
   type InfrastructureSecretStatus,
   type IntegrationCatalogueEntry,
   type IntegrationConnectionState,
@@ -471,22 +473,91 @@ export class CredentialVaultService {
   }
 
   /**
-   * Backend-only secret decryption. NEVER call from any GET route or AI skill execution context.
+   * Scoped backend-only secret decryption. NEVER call from any GET route, renderer, or AI skill context.
+   * Logs every allow/deny access decision in credential_access_audit (ZERO secret values).
    */
   async getDecryptedCredentialInternal(
     userId: string,
-    integrationId: string
+    integrationId: string,
+    caller: {
+      requestingService: string;
+      accessPurpose: string;
+      correlationId?: string | null;
+    } = { requestingService: 'google_oauth_client', accessPurpose: 'backend_connector_access' }
   ): Promise<{ secret: ParsedCredentialSecret; summary: StoredCredentialSummary } | null> {
+    const isAllowedCaller = (ALLOWED_CREDENTIAL_CALLERS as ReadonlyArray<string>).includes(
+      caller.requestingService
+    );
+    if (!isAllowedCaller) {
+      await this.repo.recordCredentialAccessAudit({
+        userId,
+        credentialId: integrationId,
+        requestingService: caller.requestingService,
+        accessPurpose: caller.accessPurpose,
+        authorizationDecision: 'deny',
+        result: 'denied',
+        correlationId: caller.correlationId ?? null
+      });
+      await safeRecordSecurityEvent(this.repo, this.logger, {
+        eventType: 'CREDENTIAL_ACCESS_DENIED',
+        severity: 'critical',
+        source: 'credential_vault_isolation',
+        ipAddress: null,
+        details: {
+          integrationId,
+          requestingService: caller.requestingService,
+          accessPurpose: caller.accessPurpose,
+          correlationId: caller.correlationId ?? null
+        }
+      });
+      throw new CredentialVaultError(
+        403,
+        'CREDENTIAL_ACCESS_DENIED',
+        `Caller "${caller.requestingService}" is strictly prohibited from reading decrypted vault credentials`
+      );
+    }
+
     const row = await this.repo.getIntegrationCredentialWithSecret(userId, integrationId);
     if (!row) return null;
     if (!row.summary.ownerAuthorized || row.summary.healthState === 'BLOCKED_BY_POLICY') {
+      await this.repo.recordCredentialAccessAudit({
+        userId,
+        credentialId: integrationId,
+        requestingService: caller.requestingService as AllowedCredentialCaller,
+        accessPurpose: caller.accessPurpose,
+        authorizationDecision: 'deny',
+        result: 'denied',
+        correlationId: caller.correlationId ?? null
+      });
       throw new CredentialVaultError(403, 'CREDENTIAL_NOT_AUTHORIZED', `Credential ${integrationId} is blocked or unauthorized`);
     }
-    const { plaintext } = decryptSecretWithKeyring(row.encryptedPayload, this.activeKeyHex, this.fallbackKeyring);
-    return {
-      secret: JSON.parse(plaintext) as ParsedCredentialSecret,
-      summary: row.summary
-    };
+    try {
+      const { plaintext } = decryptSecretWithKeyring(row.encryptedPayload, this.activeKeyHex, this.fallbackKeyring);
+      await this.repo.recordCredentialAccessAudit({
+        userId,
+        credentialId: integrationId,
+        requestingService: caller.requestingService,
+        accessPurpose: caller.accessPurpose,
+        authorizationDecision: 'allow',
+        result: 'succeeded',
+        correlationId: caller.correlationId ?? null
+      });
+      return {
+        secret: JSON.parse(plaintext) as ParsedCredentialSecret,
+        summary: row.summary
+      };
+    } catch (err) {
+      await this.repo.recordCredentialAccessAudit({
+        userId,
+        credentialId: integrationId,
+        requestingService: caller.requestingService,
+        accessPurpose: caller.accessPurpose,
+        authorizationDecision: 'allow',
+        result: 'failed',
+        correlationId: caller.correlationId ?? null
+      });
+      throw err;
+    }
   }
 
   async verifyCredential(params: {

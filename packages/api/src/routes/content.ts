@@ -32,6 +32,7 @@ import {
   runResearchSession
 } from '../research/researchEngine.js';
 import type { StructuredLogger } from '../security/logger.js';
+import { detectPromptInjectionSignals } from '../security/promptInjectionGuard.js';
 import {
   requireOwnerAuth,
   safeRecordSecurityEvent,
@@ -130,7 +131,33 @@ export function createContentRouter(options: {
         }
       });
 
-      res.status(201).json({ session, outputOrigin, synthesisError: synthesisError ?? null });
+      const untrustedText = [
+        payload.topic,
+        ...session.sources.map((s) => s.contentExcerpt),
+        ...payload.existingReferences.map((r) => r.excerpt)
+      ].join('\n');
+      const injectionCheck = detectPromptInjectionSignals(untrustedText);
+      if (injectionCheck.flagged) {
+        await safeRecordSecurityEvent(repo, logger, {
+          eventType: 'PROMPT_INJECTION_SIGNAL_DETECTED',
+          severity: 'high',
+          source: 'autotube_shield_research_guard',
+          ipAddress: req.ip ?? null,
+          details: {
+            channelId: channel.id,
+            sessionId: session.id,
+            riskScore: injectionCheck.riskScore,
+            matchedCategories: injectionCheck.matchedCategories
+          }
+        });
+      }
+
+      res.status(201).json({
+        session,
+        outputOrigin,
+        synthesisError: synthesisError ?? null,
+        securityCheck: injectionCheck
+      });
     })
   );
 

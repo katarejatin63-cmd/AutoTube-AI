@@ -10,7 +10,8 @@ Implemented in `packages/api/src/security/crypto.ts` and `packages/api/src/integ
 ## 2. Zero Plaintext Guarantee
 
 - `GET /api/v1/integrations/vault` returns `StoredCredentialSummary` only (`maskedIdentifier`, `lastFour`, `keyVersion`, `versionNumber`, health/quota state, timestamps).
-- `getDecryptedCredentialInternal()` is restricted strictly to backend services (health probes, authorized API clients) and is never callable from GET handlers, Desktop UI, or AI skill execution contexts.
+- `getDecryptedCredentialInternal()` is strictly allowlisted to `ALLOWED_CREDENTIAL_CALLERS` (`google_oauth_client`, `github_health_probe`, `openrouter_health_probe`, `gemini_adapter`, `backup_recovery`). Any unauthorized caller (`ai_skill`, `research_engine`, `react_renderer`, `ffmpeg_worker`, etc.) fails with `403 CREDENTIAL_ACCESS_DENIED` and writes a `deny` entry to `credential_access_audit` (recording credential ID, requesting service, purpose, decision, result, and correlation ID — **zero secret values**).
+- Never destroy old decryption keys until every vault row reports successful re-encryption and verification under the new key version. See [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md).
 - React password inputs and rotation key fields are cleared from component state immediately upon submission; file inputs reset `e.target.value = ''`.
 - Structured redaction (`packages/shared/src/security.ts`) strips `GOCSPX-`, `AIzaSy`, `sk-or-v1-`, `ghp_`, `sb_secret_*`, `sb_publishable_*`, `sbp_*`, and Backblaze `K00*` patterns from logs and error messages.
 

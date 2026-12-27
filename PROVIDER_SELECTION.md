@@ -27,3 +27,5 @@ Implemented in `packages/api/src/integrations/providerSelectionEngine.ts` and pe
 ## 4. Feature Dependency Map
 
 Tracks live readiness across 9 features (`content_research`, `ai_script_generation`, `voice_generation`, `image_generation`, `speech_recognition`, `video_rendering`, `youtube_upload`, `youtube_analytics`, `github_skills`) via `GET /api/v1/integrations/dependencies`.
+
+> **Phase 9 Note:** AutoTube Shield Emergency Mode takes precedence over provider selection and failover policies — new uploads, credential writes, skill executions, and worker dispatches pause immediately (`423`) regardless of provider health.

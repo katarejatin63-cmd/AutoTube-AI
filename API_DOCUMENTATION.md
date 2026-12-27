@@ -1,9 +1,20 @@
-# API_DOCUMENTATION.md — Cloud API Contracts (Phase 8)
+# API_DOCUMENTATION.md — Cloud API Contracts (Phase 9)
 
 Base path: `/api/v1` (plus `/api/health`).
 - Owner routes: `Authorization: Bearer <sessionToken>`.
 - Bootstrap: `X-Bootstrap-Token` | Worker: `X-Worker-Token` | Scheduler: `X-Scheduler-Token`.
 - Global JSON body limit: `100 KB`. Route-scoped caps apply **strictly** to `POST /api/v1/media/assets/upload` (`7 MB`) and `POST /api/v1/workers/render-jobs/:id/upload-output` (`65 MB`).
+
+## AutoTube Shield Advanced Security (`/api/v1/shield`) *(Owner Auth + `MANAGE_SECURITY` — Phase 9)*
+- `GET /api/v1/shield/events?limit=&severity=&eventType=` — Clamped `1..200` redacted security audit stream + Shield status.
+- `GET /api/v1/shield/overview` — Real subsystem metrics, 4-layer honesty matrix, owner permissions, open alerts, and Emergency Mode status.
+- `GET /api/v1/shield/network` & `PUT /api/v1/shield/network/policy` — Network runtime counters, suspicious origins, IP blocklist/allowlist, blocked HTTP methods, and request timeout config.
+- `GET /api/v1/shield/credentials` — Vault metadata, key version, expiring connections, and `credential_access_audit` (zero secret values).
+- `GET /api/v1/shield/skills` & `GET /api/v1/shield/workers` — Skill inspection/prompt-injection events, worker identities, and lease security logs.
+- `GET /api/v1/shield/sessions`, `POST /sessions/:sessionId/revoke`, `POST /sessions/revoke-others` — Active session audit & immediate revocation (zero `tokenHash` returned).
+- `GET /api/v1/shield/alerts`, `POST /alerts/evaluate`, `POST /alerts/:alertId/status` — 10 deterministic rule-based threat detections and acknowledgement/resolution.
+- `GET /api/v1/shield/emergency`, `POST /emergency/activate`, `POST /emergency/recover` — Atomic Emergency Mode (`423` lock across uploads/credentials/skills/leases/scheduler; exact `"RECOVER AUTOTUBE SHIELD"` phrase required).
+- `GET /api/v1/shield/checklist` — Cloud-vs-local security configuration checklist.
 
 ## Analytics Intelligence Engine (`/api/v1/analytics`) *(Owner Auth — Phase 8)*
 - `GET /api/v1/analytics/:channelId/overview` — Returns latest channel snapshot, historical snapshots, per-video metrics (`impressions`/`impressionCtr` as honest `null` when unavailable), daily series, deterministic insights, reports, sync jobs, freshness, and topic/format/language breakdowns.

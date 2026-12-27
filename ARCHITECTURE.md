@@ -13,6 +13,7 @@
           |---> [YouTube Upload & Scheduler Engine (Phase 7: /api/v1/publishing/*, 10-point preconditions, 308 resume, Approval/Autopilot)]
           |---> [Analytics Intelligence Engine (Phase 8: /api/v1/analytics/*, reports.query v2, retention, deterministic insights)]
           |---> [Credential Center & ₹0 Failover Engine (Phase 8: /api/v1/integrations/*, allowlisted catalogue, v2 AES-256-GCM vault)]
+          |---> [AutoTube Shield Advanced (Phase 9: NetworkProtection, 12-permission RBAC, ThreatMonitor, promptInjectionGuard, Emergency Mode)]
           |---> [Channel Brain & Hindi-Safe Lexical Duplicate Detection]
           |---> [GitHub AI Skills Manager (Declarative-Only, SSRF/Pinning/License Safe)]
           |---> [AI Provider Gateway (NullFreeAiProvider default; live AI BLOCKED)]
@@ -20,7 +21,7 @@
           |---> [Media Production Infrastructure (Phase 5A: Null TTS/Image/ASR, Validators, Hindi SRT/VTT)]
           |---> [Render Queue & Manifest API (Phase 6: /api/v1/renders/*, /api/v1/workers/render-jobs/*)]
           |       - Paired task <-> render job lifecycle sync + orphaned uncommitted output cleanup
-          |---> [PostgreSQL: Supabase / Neon (Migrations 001–010)]
+          |---> [PostgreSQL: Supabase / Neon (Migrations 001–011)]
           |---> [Artifact Storage Adapter: Backblaze B2 (per-segment path encoding, 30–60s timeouts) / Supabase <=50MB / Local Temp (Dev/Test)]
           |
 [Cloud Scheduler: Cloudflare Worker Cron] ---> [POST /api/v1/scheduler/tick] ---> [Ephemeral Batch Worker: GitHub Actions ubuntu-latest + ffmpeg + fonts-noto-core]
