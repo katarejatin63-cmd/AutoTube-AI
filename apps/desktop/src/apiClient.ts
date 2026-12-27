@@ -1,6 +1,10 @@
-import type {
-  ActiveSessionSummary,
-  AiProviderStatus,
+import {
+  classifyNetworkError,
+  evaluateHealthPayload,
+  validateCloudApiUrl,
+  type ActiveSessionSummary,
+  type AiProviderStatus,
+  type CloudHealthDiagnostics,
   AiUsageRecord,
   AnalyticsDashboardSummary,
   AnalyticsInsightRecord,
@@ -99,22 +103,117 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function getApiBaseUrl(): Promise<string> {
+export async function getDesktopConfig() {
   if (window.autotubeDesktop) {
-    const cfg = await window.autotubeDesktop.getConfig();
-    return cfg.apiBaseUrl;
+    return window.autotubeDesktop.getConfig();
   }
-  return localStorage.getItem(BROWSER_API_URL_KEY) ?? 'http://127.0.0.1:4000';
+  const saved = localStorage.getItem(BROWSER_API_URL_KEY) ?? '';
+  const allowLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const check = validateCloudApiUrl(saved, { allowInsecureLocalhost: allowLocal });
+  return {
+    apiBaseUrl: check.valid && check.normalizedUrl ? check.normalizedUrl : '',
+    configured: Boolean(check.valid && check.normalizedUrl),
+    allowInsecureLocalhost: allowLocal,
+    hasToken: Boolean(localStorage.getItem(BROWSER_TOKEN_KEY)),
+    keyringAvailable: false,
+    onboardingCompleted: Boolean(check.valid && check.normalizedUrl),
+    lastVerifiedAt: null,
+    lastApiVersion: null
+  };
 }
 
-export async function setApiBaseUrl(url: string): Promise<string> {
+export async function getApiBaseUrl(): Promise<string> {
+  const cfg = await getDesktopConfig();
+  return cfg.apiBaseUrl;
+}
+
+export async function setApiBaseUrl(url: string): Promise<{
+  ok: boolean;
+  apiBaseUrl: string;
+  hostnameChanged: boolean;
+  tokenCleared: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
   if (window.autotubeDesktop) {
-    const res = await window.autotubeDesktop.saveApiUrl(url);
-    return res.apiBaseUrl;
+    return window.autotubeDesktop.saveApiUrl(url);
   }
-  const clean = url.trim().replace(/\/$/, '');
-  localStorage.setItem(BROWSER_API_URL_KEY, clean);
-  return clean;
+  const allowLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const check = validateCloudApiUrl(url, { allowInsecureLocalhost: allowLocal });
+  if (!check.valid || !check.normalizedUrl) {
+    return {
+      ok: false,
+      apiBaseUrl: '',
+      hostnameChanged: false,
+      tokenCleared: false,
+      errorCode: check.code ?? 'INVALID_CLOUD_URL',
+      errorMessage: check.reason ?? 'Invalid Cloud API URL.'
+    };
+  }
+  const prev = localStorage.getItem(BROWSER_API_URL_KEY) ?? '';
+  let prevHost: string | null = null;
+  try {
+    prevHost = prev ? new URL(prev).hostname.toLowerCase() : null;
+  } catch {
+    prevHost = null;
+  }
+  const hostnameChanged = Boolean(prevHost && prevHost !== check.hostname);
+  localStorage.setItem(BROWSER_API_URL_KEY, check.normalizedUrl);
+  let tokenCleared = false;
+  if (hostnameChanged) {
+    localStorage.removeItem(BROWSER_TOKEN_KEY);
+    tokenCleared = true;
+  }
+  return { ok: true, apiBaseUrl: check.normalizedUrl, hostnameChanged, tokenCleared };
+}
+
+export async function verifyCloudHealth(candidateUrl?: string): Promise<CloudHealthDiagnostics> {
+  if (window.autotubeDesktop?.verifyHealth) {
+    return window.autotubeDesktop.verifyHealth(candidateUrl);
+  }
+  const cfg = await getDesktopConfig();
+  const target = candidateUrl && candidateUrl.trim().length > 0 ? candidateUrl : cfg.apiBaseUrl;
+  const check = validateCloudApiUrl(target, { allowInsecureLocalhost: cfg.allowInsecureLocalhost });
+  const checkedAt = new Date().toISOString();
+  if (!check.valid || !check.normalizedUrl) {
+    return {
+      reachable: false,
+      healthy: false,
+      cloudApiState: check.code === 'API_NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UNAVAILABLE',
+      databaseState: 'UNKNOWN',
+      databaseDriver: null,
+      workerState: 'UNKNOWN',
+      schedulerState: 'UNKNOWN',
+      apiVersion: null,
+      service: null,
+      checkedAt,
+      correlationId: null,
+      errorCode: check.code ?? 'INVALID_CLOUD_URL',
+      errorMessage: check.reason ?? 'CLOUD API NOT CONFIGURED.'
+    };
+  }
+  try {
+    const res = await fetch(`${check.normalizedUrl}/api/health`, { method: 'GET', redirect: 'manual' });
+    const data = await res.json().catch(() => null);
+    return evaluateHealthPayload(data, res.status, res.headers.get('x-correlation-id'), checkedAt);
+  } catch (err) {
+    const classified = classifyNetworkError(err);
+    return {
+      reachable: false,
+      healthy: false,
+      cloudApiState: 'UNAVAILABLE',
+      databaseState: 'UNKNOWN',
+      databaseDriver: null,
+      workerState: 'UNKNOWN',
+      schedulerState: 'UNKNOWN',
+      apiVersion: null,
+      service: null,
+      checkedAt,
+      correlationId: null,
+      errorCode: classified.code,
+      errorMessage: classified.message
+    };
+  }
 }
 
 export async function saveSessionToken(token: string | null): Promise<void> {
@@ -148,15 +247,18 @@ async function request<T>(
       const errObj = (resp.data ?? {}) as Record<string, unknown>;
       throw new ApiClientError(
         resp.status,
-        String(errObj.error ?? 'API_ERROR'),
-        String(errObj.message ?? `Request failed (${resp.status})`),
-        errObj
+        String(resp.errorCode ?? errObj.error ?? 'API_ERROR'),
+        String(resp.errorMessage ?? errObj.message ?? `Request failed (${resp.status || 'network error'})`),
+        { ...errObj, correlationId: resp.correlationId ?? errObj.correlationId }
       );
     }
     return resp.data as T;
   }
 
   const base = await getApiBaseUrl();
+  if (!base) {
+    throw new ApiClientError(0, 'API_NOT_CONFIGURED', 'CLOUD API NOT CONFIGURED. Enter your deployed HTTPS AutoTube API URL.');
+  }
   const token = localStorage.getItem(BROWSER_TOKEN_KEY);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -166,11 +268,18 @@ async function request<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      redirect: 'manual',
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+  } catch (err) {
+    const classified = classifyNetworkError(err);
+    throw new ApiClientError(0, classified.code, classified.message);
+  }
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
@@ -215,20 +324,28 @@ export async function openOfficialProviderUrl(url: string): Promise<void> {
 
 export const apiClient = {
   async getHealth(): Promise<HealthStatusResponse> {
-    if (window.autotubeDesktop) {
-      const resp = await window.autotubeDesktop.apiRequest({
-        method: 'GET',
-        path: '/api/health',
-        includeAuth: false
-      });
-      if (resp.data && typeof resp.data === 'object' && 'database' in resp.data) {
-        return resp.data as HealthStatusResponse;
-      }
-      throw new ApiClientError(resp.status, 'HEALTH_UNREACHABLE', 'Unexpected health response');
+    const diag = await verifyCloudHealth();
+    if (!diag.reachable || !diag.service) {
+      throw new ApiClientError(0, diag.errorCode ?? 'API_UNAVAILABLE', diag.errorMessage ?? 'Cloud API unreachable');
     }
-    const base = await getApiBaseUrl();
-    const res = await fetch(`${base}/api/health`);
-    return (await res.json()) as HealthStatusResponse;
+    return {
+      status: diag.healthy ? 'ok' : 'degraded',
+      service: diag.service,
+      version: diag.apiVersion ?? 'unknown',
+      database: {
+        driver: diag.databaseDriver === 'postgres' ? 'postgres' : 'sqlite-dev',
+        connected: diag.databaseState === 'CONNECTED',
+        error: diag.databaseState === 'CONNECTED' ? null : diag.errorMessage
+      },
+      worker: {
+        status: diag.workerState === 'CONNECTED' || diag.workerState === 'UNAVAILABLE' ? diag.workerState : 'UNKNOWN',
+        activeCount: 0
+      },
+      scheduler: {
+        status: diag.schedulerState === 'CONFIGURED' || diag.schedulerState === 'UNAVAILABLE' ? diag.schedulerState : 'UNKNOWN'
+      },
+      timestamp: diag.checkedAt
+    };
   },
 
   getAuthStatus: () =>

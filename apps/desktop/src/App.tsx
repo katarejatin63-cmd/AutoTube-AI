@@ -18,13 +18,14 @@ import {
   Youtube
 } from 'lucide-react';
 import type {
+  CloudHealthDiagnostics,
   DashboardOverviewResponse,
   HealthStatusResponse,
   SecurityEventRecord,
   TaskRecord,
   UserSummary
 } from '@autotube/shared';
-import { apiClient, ApiClientError, getApiBaseUrl, setApiBaseUrl } from './apiClient';
+import { apiClient, ApiClientError, getDesktopConfig, setApiBaseUrl, verifyCloudHealth } from './apiClient';
 import logoSvg from '../assets/branding/logo.svg';
 import { AuthGate } from './components/AuthGate';
 import { AutomationView } from './components/AutomationView';
@@ -67,10 +68,14 @@ const NAV_ITEMS: Array<{
 
 export function App() {
   const [section, setSection] = useState<NavSection>('overview');
-  const [apiUrl, setApiUrlState] = useState('http://127.0.0.1:4000');
-  const [settingsApiInput, setSettingsApiInput] = useState('http://127.0.0.1:4000');
+  const [apiUrl, setApiUrlState] = useState('');
+  const [settingsApiInput, setSettingsApiInput] = useState('');
+  const [allowInsecureLocalhost, setAllowInsecureLocalhost] = useState(false);
+  const [lastVerifiedAt, setLastVerifiedAt] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthStatusResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
+  const [healthDiag, setHealthDiag] = useState<CloudHealthDiagnostics | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(true);
   const [user, setUser] = useState<UserSummary | null>(null);
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null);
@@ -83,24 +88,44 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runtimeInfo, setRuntimeInfo] = useState<Record<string, string> | null>(null);
 
-  const refreshHealthAndAuth = useCallback(async () => {
-    setHealthError(null);
-    try {
-      const h = await apiClient.getHealth();
-      setHealth(h);
-    } catch (err) {
+  const refreshHealthAndAuth = useCallback(async (overrideUrl?: string) => {
+    const diag = await verifyCloudHealth(overrideUrl);
+    setHealthDiag(diag);
+    if (diag.healthy && diag.checkedAt) {
+      setLastVerifiedAt(diag.checkedAt);
+    }
+
+    if (!diag.healthy || !diag.service) {
       setHealth(null);
-      setHealthError(err instanceof Error ? err.message : 'Unable to reach Cloud API');
+      setUser(null);
       setLoading(false);
       return;
     }
+
+    setHealth({
+      status: diag.healthy ? 'ok' : 'degraded',
+      service: diag.service,
+      version: diag.apiVersion ?? 'unknown',
+      database: {
+        driver: diag.databaseDriver === 'postgres' ? 'postgres' : 'sqlite-dev',
+        connected: diag.databaseState === 'CONNECTED',
+        error: null
+      },
+      worker: {
+        status: diag.workerState === 'CONNECTED' || diag.workerState === 'UNAVAILABLE' ? diag.workerState : 'UNKNOWN',
+        activeCount: 0
+      },
+      scheduler: {
+        status: diag.schedulerState === 'CONFIGURED' || diag.schedulerState === 'UNAVAILABLE' ? diag.schedulerState : 'UNKNOWN'
+      },
+      timestamp: diag.checkedAt
+    });
 
     try {
       const authStatus = await apiClient.getAuthStatus();
       setInitialized(authStatus.initialized);
       setUser(authStatus.authenticated ? authStatus.user : null);
-    } catch (err) {
-      setHealthError(err instanceof Error ? err.message : 'Auth check failed');
+    } catch {
       setUser(null);
     } finally {
       setLoading(false);
@@ -130,14 +155,21 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const savedUrl = await getApiBaseUrl();
-      setApiUrlState(savedUrl);
-      setSettingsApiInput(savedUrl);
+      const cfg = await getDesktopConfig();
+      setApiUrlState(cfg.apiBaseUrl);
+      setSettingsApiInput(cfg.apiBaseUrl);
+      setAllowInsecureLocalhost(cfg.allowInsecureLocalhost);
+      setLastVerifiedAt(cfg.lastVerifiedAt ?? null);
       if (window.autotubeDesktop) {
         const info = await window.autotubeDesktop.getRuntimeInfo();
         setRuntimeInfo(info);
       }
-      await refreshHealthAndAuth();
+      if (cfg.apiBaseUrl) {
+        await refreshHealthAndAuth(cfg.apiBaseUrl);
+      } else {
+        setHealthDiag(await verifyCloudHealth(''));
+        setLoading(false);
+      }
     })();
   }, [refreshHealthAndAuth]);
 
@@ -155,9 +187,23 @@ export function App() {
   }
 
   async function handleSaveSettingsUrl() {
+    setSettingsError(null);
+    setSettingsNotice(null);
     const saved = await setApiBaseUrl(settingsApiInput);
-    setApiUrlState(saved);
-    await refreshHealthAndAuth();
+    if (!saved.ok) {
+      setSettingsError(saved.errorMessage ?? 'Invalid Cloud API URL.');
+      return;
+    }
+    setApiUrlState(saved.apiBaseUrl);
+    if (saved.tokenCleared) {
+      setUser(null);
+      setOverview(null);
+      setTasks([]);
+      setSettingsNotice(`Switched Cloud API host to ${saved.apiBaseUrl}. Sign in again on the verified host.`);
+    } else {
+      setSettingsNotice(`Saved Cloud API endpoint ${saved.apiBaseUrl}.`);
+    }
+    await refreshHealthAndAuth(saved.apiBaseUrl);
   }
 
   if (loading) {
@@ -172,13 +218,18 @@ export function App() {
     return (
       <AuthGate
         apiUrl={apiUrl}
-        health={health}
-        healthError={healthError}
+        allowInsecureLocalhost={allowInsecureLocalhost}
+        lastVerifiedAt={lastVerifiedAt}
+        healthDiag={healthDiag}
         initialized={initialized}
-        onApiUrlChanged={async (nextUrl) => {
+        onConfigSaved={async (nextUrl, diag) => {
           setApiUrlState(nextUrl);
           setSettingsApiInput(nextUrl);
-          await refreshHealthAndAuth();
+          setHealthDiag(diag);
+          await refreshHealthAndAuth(nextUrl);
+        }}
+        onRetryHealth={async () => {
+          await refreshHealthAndAuth(apiUrl);
         }}
         onAuthenticated={(loggedInUser) => {
           setUser(loggedInUser);
@@ -457,13 +508,16 @@ export function App() {
                 <div className="card-header">
                   <h3 className="card-title">Control Centre &amp; Cloud Connection Settings</h3>
                 </div>
+                {settingsNotice && <div className="alert info">{settingsNotice}</div>}
+                {settingsError && <div className="alert err">{settingsError}</div>}
                 <div className="form-grid" style={{ marginBottom: 16 }}>
                   <div className="field">
-                    <label>Cloud API Base URL</label>
+                    <label>Cloud API Base URL {allowInsecureLocalhost ? '(dev localhost allowed)' : '(HTTPS required)'}</label>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
                         value={settingsApiInput}
                         onChange={(e) => setSettingsApiInput(e.target.value)}
+                        placeholder="https://api.example.com"
                         style={{ flex: 1 }}
                       />
                       <button type="button" className="btn primary" onClick={() => void handleSaveSettingsUrl()}>

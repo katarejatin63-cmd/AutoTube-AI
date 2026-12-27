@@ -27,7 +27,12 @@
 - **Single-Instance Lock:** `app.requestSingleInstanceLock()` prevents duplicate application windows and focuses the existing window on repeat launch.
 - **Window State Restoration:** Persists `width`, `height`, `x`, `y`, and `isMaximized` in `%APPDATA%\AutoTube AI\window-state.json` (clamped safely to visible displays).
 - **Branded Splash Screen:** Displays `splash.png` (`640×360`) on startup and closes once the main window is ready to show (skipped in automated smoke mode).
-- **First-Launch Onboarding (`AuthGate.tsx`):** Shows original logo, 3-step cloud readiness sequence (`1. Configure Cloud API` -> `2. Verify Connection` -> `3. Owner Auth`), truthful error messages when unreachable, and zero mock-ready states.
+- **First-Launch Onboarding & Startup Reliability (`AuthGate.tsx` — Phase 10.1):**
+  - Production **never** defaults to `http://127.0.0.1:4000`. Configuration priority: (1) valid saved `desktop-state.json` `apiBaseUrl` (re-validated against production HTTPS policy), (2) valid `AUTOTUBE_API_URL` deployment env var, (3) blank unconfigured state (`CLOUD API NOT CONFIGURED`).
+  - Displays 4 live connectivity indicators directly from `/api/health` (`CLOUD API`, `DATABASE`, `WORKER`, `SCHEDULER`), plus `API Version` and `Last Successful Verification`.
+  - Requires explicit **Hostname Change Confirmation** before switching API hosts and clears old session tokens automatically.
+  - Disables Sign In / Bootstrap whenever endpoint is missing, unverified, unhealthy, TLS-invalid, or pending edit; preserves email and clears password after any unsuccessful login attempt.
+  - Never surfaces raw Electron IPC exceptions (`Error invoking remote method`); returns structured error codes (`API_NOT_CONFIGURED`, `INVALID_CLOUD_URL`, `API_UNAVAILABLE`, `API_TIMEOUT`, `TLS_VALIDATION_FAILED`, `DNS_RESOLUTION_FAILED`, `API_UNAUTHORIZED`, `API_FORBIDDEN`, `API_SERVER_ERROR`, `API_INVALID_RESPONSE`).
 - **Persistent Data Separation (`%APPDATA%\AutoTube AI\`):**
   - `desktop-state.json` — Cloud API URL, DPAPI-encrypted session token (`safeStorage`), onboarding flag.
   - `window-state.json` — Window geometry and display placement.

@@ -976,6 +976,13 @@ export interface HealthStatusResponse {
     connected: boolean;
     error: string | null;
   };
+  worker?: {
+    status: 'CONNECTED' | 'UNAVAILABLE' | 'UNKNOWN';
+    activeCount: number;
+  };
+  scheduler?: {
+    status: 'CONFIGURED' | 'UNAVAILABLE' | 'UNKNOWN';
+  };
   timestamp: string;
 }
 

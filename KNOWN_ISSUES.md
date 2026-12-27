@@ -32,3 +32,6 @@
    - `publish: null` disables unverified automatic self-updates; upgrades use manual verified GitHub Releases installers with SHA-256 verification.
    - Actual project version is `0.1.0` (not `1.0.0`), so the installer filename accurately reflects `AutoTube-AI-Setup-0.1.0-x64.exe`.
    - Live remote cloud E2E (PostgreSQL, Render, GitHub Actions, Cloudflare Cron, Supabase/B2) remains **`BLOCKED` / `UNVERIFIED`** because no remote accounts or secrets exist in this workspace.
+10. **Phase 10.1 Startup Fix Root Cause & Remaining Live Sign-In Dependency:**
+   - **Original Failure:** Installed `AutoTubeAI.exe` defaulted to `http://127.0.0.1:4000` (hardcoded in `electron/main.ts`, `apiClient.ts`, `App.tsx`, and `AuthGate.tsx` placeholder) and surfaced raw `Error invoking remote method 'desktop:api-request'` / `net::ERR_CONNECTION_REFUSED`. **Fixed in Phase 10.1.**
+   - **Remaining Dependency:** Live owner sign-in in the installed Windows app remains **`BLOCKED`** until an actual HTTPS AutoTube Cloud API is deployed and configured in First-Launch Cloud Setup.

@@ -178,11 +178,33 @@ export function createApp({
     '/api/health',
     asyncRoute(async (_req, res) => {
       const dbHealth = await repo.ping();
+      let workerStatus: { status: 'CONNECTED' | 'UNAVAILABLE' | 'UNKNOWN'; activeCount: number } = {
+        status: 'UNKNOWN',
+        activeCount: 0
+      };
+      if (dbHealth.connected) {
+        try {
+          const workers = await repo.listWorkers();
+          const activeCutoff = Date.now() - 10 * 60_000;
+          const activeCount = workers.filter((w) => Date.parse(w.lastSeenAt) >= activeCutoff).length;
+          workerStatus = { status: activeCount > 0 ? 'CONNECTED' : 'UNAVAILABLE', activeCount };
+        } catch {
+          workerStatus = { status: 'UNKNOWN', activeCount: 0 };
+        }
+      }
+      const schedulerConfigured = Boolean(
+        config.schedulerSharedSecret.length >= 32 &&
+          config.githubDispatch.owner &&
+          config.githubDispatch.repo &&
+          config.githubDispatch.token
+      );
       const body: HealthStatusResponse = {
         status: dbHealth.connected ? 'ok' : 'degraded',
         service: 'autotube-cloud-api',
         version: '0.1.0',
         database: dbHealth,
+        worker: workerStatus,
+        scheduler: { status: schedulerConfigured ? 'CONFIGURED' : 'UNAVAILABLE' },
         timestamp: new Date().toISOString()
       };
       res.status(dbHealth.connected ? 200 : 503).json(body);

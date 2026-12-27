@@ -34,3 +34,7 @@
 12. **Packaged Windows Desktop Security & Unsigned Status (Phase 10):**
    - Packaged NSIS app retains `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, single-instance lock, strict `will-navigate` / `setWindowOpenHandler`, allowlisted official URLs, DPAPI `safeStorage` token storage, and zero bundled `.env`, source maps, fixtures, or server secrets.
    - **Unsigned Installer Disclosure:** Under the INR 0 constraint no EV/OV code-signing certificate is purchased; SmartScreen may warn on downloaded builds. Never disable Windows Defender or SmartScreen.
+13. **Production Endpoint Policy & IPC Error Hygiene (Phase 10.1):**
+   - Packaged builds strictly prohibit `http://`, `localhost`, `127.0.0.1`, private/link-local/CGNAT IPs, cloud metadata (`169.254.169.254`, `metadata.google.internal`), IPv6 loopback/ULA/mapped IPv4, decimal/hex IP encodings, and embedded URL userinfo. Localhost HTTP is permitted **only** when `!app.isPackaged` and explicit dev mode (`NODE_ENV=development` or `AUTOTUBE_DEV_LOCALHOST=1`).
+   - Standard TLS validation is strictly preserved (`redirect: 'manual'`, `10s–15s` `AbortController` timeouts); changing the API hostname requires explicit owner confirmation and immediately clears stored session tokens so credentials never leak to an unverified host.
+   - Electron IPC catches and classifies network/TLS/DNS/timeout/HTTP errors cleanly without returning stack traces, filesystem paths, or raw `Error invoking remote method` strings.

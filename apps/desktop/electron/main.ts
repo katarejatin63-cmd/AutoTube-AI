@@ -1,12 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain, net, safeStorage, screen, shell } from 'electron';
+import {
+  classifyNetworkError,
+  evaluateHealthPayload,
+  validateCloudApiUrl,
+  type CloudHealthDiagnostics,
+  type StructuredApiErrorCode
+} from './cloudConfig';
 
 interface PersistedDesktopState {
   apiBaseUrl: string;
   encryptedToken?: string;
   plainTokenFallback?: string;
   onboardingCompleted?: boolean;
+  lastVerifiedAt?: string | null;
+  lastApiVersion?: string | null;
 }
 
 interface PersistedWindowState {
@@ -17,10 +26,19 @@ interface PersistedWindowState {
   isMaximized?: boolean;
 }
 
-const DEFAULT_API_BASE_URL = process.env.AUTOTUBE_API_URL ?? 'http://127.0.0.1:4000';
 const APP_ID = 'com.autotubeai.desktop';
+const API_REQUEST_TIMEOUT_MS = 15_000;
+const HEALTH_CHECK_TIMEOUT_MS = 10_000;
 
 app.setAppUserModelId(APP_ID);
+
+/**
+ * Packaged production builds NEVER allow localhost or insecure HTTP.
+ * Localhost HTTP is permitted only when running an explicit unpackaged dev build.
+ */
+function allowInsecureLocalhost(): boolean {
+  return !app.isPackaged && (process.env.NODE_ENV === 'development' || process.env.AUTOTUBE_DEV_LOCALHOST === '1');
+}
 
 function getStateFilePath(): string {
   return path.join(app.getPath('userData'), 'desktop-state.json');
@@ -30,18 +48,49 @@ function getWindowStatePath(): string {
   return path.join(app.getPath('userData'), 'window-state.json');
 }
 
+function resolveInitialEndpoint(savedUrl: string | undefined): string {
+  const allowLocal = allowInsecureLocalhost();
+  // 1. Explicitly saved user configuration (re-validated against current production policy!)
+  if (typeof savedUrl === 'string' && savedUrl.trim().length > 0) {
+    const check = validateCloudApiUrl(savedUrl, { allowInsecureLocalhost: allowLocal });
+    if (check.valid && check.normalizedUrl) {
+      return check.normalizedUrl;
+    }
+    // Never silently use an invalid or stale localhost endpoint in packaged production
+    return '';
+  }
+  // 2. Authorized deployment-provided runtime env var
+  const envUrl = process.env.AUTOTUBE_API_URL;
+  if (typeof envUrl === 'string' && envUrl.trim().length > 0) {
+    const check = validateCloudApiUrl(envUrl, { allowInsecureLocalhost: allowLocal });
+    if (check.valid && check.normalizedUrl) {
+      return check.normalizedUrl;
+    }
+  }
+  // 3. Blank / unconfigured state — NEVER fall back to 127.0.0.1:4000 in production
+  return '';
+}
+
 function readDesktopState(): PersistedDesktopState {
   try {
     const raw = fs.readFileSync(getStateFilePath(), 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedDesktopState>;
+    const resolvedUrl = resolveInitialEndpoint(parsed.apiBaseUrl);
     return {
-      apiBaseUrl: typeof parsed.apiBaseUrl === 'string' && parsed.apiBaseUrl ? parsed.apiBaseUrl : DEFAULT_API_BASE_URL,
-      encryptedToken: parsed.encryptedToken,
-      plainTokenFallback: parsed.plainTokenFallback,
-      onboardingCompleted: Boolean(parsed.onboardingCompleted)
+      apiBaseUrl: resolvedUrl,
+      encryptedToken: resolvedUrl ? parsed.encryptedToken : undefined,
+      plainTokenFallback: resolvedUrl ? parsed.plainTokenFallback : undefined,
+      onboardingCompleted: Boolean(parsed.onboardingCompleted),
+      lastVerifiedAt: typeof parsed.lastVerifiedAt === 'string' ? parsed.lastVerifiedAt : null,
+      lastApiVersion: typeof parsed.lastApiVersion === 'string' ? parsed.lastApiVersion : null
     };
   } catch {
-    return { apiBaseUrl: DEFAULT_API_BASE_URL, onboardingCompleted: false };
+    return {
+      apiBaseUrl: resolveInitialEndpoint(undefined),
+      onboardingCompleted: false,
+      lastVerifiedAt: null,
+      lastApiVersion: null
+    };
   }
 }
 
@@ -81,13 +130,7 @@ function saveWindowState(win: BrowserWindow): void {
     fs.writeFileSync(
       getWindowStatePath(),
       JSON.stringify(
-        {
-          width: bounds.width,
-          height: bounds.height,
-          x: bounds.x,
-          y: bounds.y,
-          isMaximized
-        },
+        { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized },
         null,
         2
       ),
@@ -100,6 +143,7 @@ function saveWindowState(win: BrowserWindow): void {
 
 function readStoredToken(): string | null {
   const state = readDesktopState();
+  if (!state.apiBaseUrl) return null;
   if (state.encryptedToken && safeStorage.isEncryptionAvailable()) {
     try {
       return safeStorage.decryptString(Buffer.from(state.encryptedToken, 'base64'));
@@ -114,8 +158,7 @@ function saveStoredToken(token: string | null): void {
   const state = readDesktopState();
   delete state.encryptedToken;
   delete state.plainTokenFallback;
-
-  if (token) {
+  if (token && state.apiBaseUrl) {
     if (safeStorage.isEncryptionAvailable()) {
       state.encryptedToken = safeStorage.encryptString(token).toString('base64');
     } else {
@@ -123,14 +166,6 @@ function saveStoredToken(token: string | null): void {
     }
   }
   writeDesktopState(state);
-}
-
-function validateApiUrl(urlStr: string): string {
-  const parsed = new URL(urlStr.trim());
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('API URL must use http or https protocol');
-  }
-  return parsed.toString().replace(/\/$/, '');
 }
 
 function resolveBrandAssetPath(filename: string): string {
@@ -164,6 +199,91 @@ function createSplashWindow(): BrowserWindow | null {
   return win;
 }
 
+function mapHttpErrorCode(status: number): StructuredApiErrorCode {
+  if (status === 401) return 'API_UNAUTHORIZED';
+  if (status === 403) return 'API_FORBIDDEN';
+  if (status >= 500) return 'API_SERVER_ERROR';
+  return 'API_UNAVAILABLE';
+}
+
+async function performHealthCheck(rawUrl: string): Promise<CloudHealthDiagnostics> {
+  const checkedAt = new Date().toISOString();
+  const validation = validateCloudApiUrl(rawUrl, { allowInsecureLocalhost: allowInsecureLocalhost() });
+  if (!validation.valid || !validation.normalizedUrl) {
+    return {
+      reachable: false,
+      healthy: false,
+      cloudApiState: validation.code === 'API_NOT_CONFIGURED' ? 'NOT_CONFIGURED' : 'UNAVAILABLE',
+      databaseState: 'UNKNOWN',
+      databaseDriver: null,
+      workerState: 'UNKNOWN',
+      schedulerState: 'UNKNOWN',
+      apiVersion: null,
+      service: null,
+      checkedAt,
+      correlationId: null,
+      errorCode: validation.code ?? 'INVALID_CLOUD_URL',
+      errorMessage: validation.reason ?? 'Invalid Cloud API URL.'
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS);
+  try {
+    const response = await net.fetch(`${validation.normalizedUrl}/api/health`, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' }
+    });
+    const correlationId = response.headers.get('x-correlation-id');
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        reachable: true,
+        healthy: false,
+        cloudApiState: 'UNAVAILABLE',
+        databaseState: 'UNKNOWN',
+        databaseDriver: null,
+        workerState: 'UNKNOWN',
+        schedulerState: 'UNKNOWN',
+        apiVersion: null,
+        service: null,
+        checkedAt,
+        correlationId,
+        errorCode: 'INVALID_CLOUD_URL',
+        errorMessage: 'Cloud API redirected the health check unexpectedly. Enter the final direct HTTPS API URL.'
+      };
+    }
+    const text = await response.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    return evaluateHealthPayload(parsed, response.status, correlationId, checkedAt);
+  } catch (err) {
+    const classified = classifyNetworkError(err);
+    return {
+      reachable: false,
+      healthy: false,
+      cloudApiState: 'UNAVAILABLE',
+      databaseState: 'UNKNOWN',
+      databaseDriver: null,
+      workerState: 'UNKNOWN',
+      schedulerState: 'UNKNOWN',
+      apiVersion: null,
+      service: null,
+      checkedAt,
+      correlationId: null,
+      errorCode: classified.code,
+      errorMessage: classified.message
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let mainWindow: BrowserWindow | null = null;
 
 function createMainWindow(): BrowserWindow {
@@ -181,7 +301,7 @@ function createMainWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#090b10',
-    title: 'AutoTube AI — Control Centre',
+    title: 'AutoTube AI — Autonomous YouTube Intelligence & Video Production',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -234,9 +354,13 @@ if (!gotLock) {
       const state = readDesktopState();
       return {
         apiBaseUrl: state.apiBaseUrl,
+        configured: Boolean(state.apiBaseUrl),
+        allowInsecureLocalhost: allowInsecureLocalhost(),
         hasToken: Boolean(readStoredToken()),
         keyringAvailable: safeStorage.isEncryptionAvailable(),
-        onboardingCompleted: Boolean(state.onboardingCompleted)
+        onboardingCompleted: Boolean(state.onboardingCompleted),
+        lastVerifiedAt: state.lastVerifiedAt ?? null,
+        lastApiVersion: state.lastApiVersion ?? null
       };
     });
 
@@ -248,11 +372,54 @@ if (!gotLock) {
     });
 
     ipcMain.handle('desktop:save-api-url', (_event, rawUrl: string) => {
-      const validated = validateApiUrl(rawUrl);
+      const validation = validateCloudApiUrl(rawUrl, { allowInsecureLocalhost: allowInsecureLocalhost() });
+      if (!validation.valid || !validation.normalizedUrl) {
+        return {
+          ok: false,
+          apiBaseUrl: '',
+          hostnameChanged: false,
+          tokenCleared: false,
+          errorCode: validation.code ?? 'INVALID_CLOUD_URL',
+          errorMessage: validation.reason ?? 'Invalid Cloud API URL.'
+        };
+      }
+      const prev = readDesktopState();
+      const prevHost = prev.apiBaseUrl ? new URL(prev.apiBaseUrl).hostname.toLowerCase() : null;
+      const hostnameChanged = Boolean(prevHost && prevHost !== validation.hostname);
+      const next: PersistedDesktopState = {
+        ...prev,
+        apiBaseUrl: validation.normalizedUrl,
+        lastVerifiedAt: hostnameChanged ? null : prev.lastVerifiedAt ?? null,
+        lastApiVersion: hostnameChanged ? null : prev.lastApiVersion ?? null
+      };
+      let tokenCleared = false;
+      if (hostnameChanged) {
+        delete next.encryptedToken;
+        delete next.plainTokenFallback;
+        tokenCleared = true;
+      }
+      writeDesktopState(next);
+      return {
+        ok: true,
+        apiBaseUrl: validation.normalizedUrl,
+        hostnameChanged,
+        tokenCleared
+      };
+    });
+
+    ipcMain.handle('desktop:verify-health', async (_event, candidateUrl?: string) => {
       const state = readDesktopState();
-      state.apiBaseUrl = validated;
-      writeDesktopState(state);
-      return { apiBaseUrl: validated };
+      const target = typeof candidateUrl === 'string' && candidateUrl.trim().length > 0 ? candidateUrl : state.apiBaseUrl;
+      const diagnostics = await performHealthCheck(target);
+      if (diagnostics.healthy && state.apiBaseUrl) {
+        const targetVal = validateCloudApiUrl(target, { allowInsecureLocalhost: allowInsecureLocalhost() });
+        if (targetVal.valid && targetVal.normalizedUrl === state.apiBaseUrl) {
+          state.lastVerifiedAt = diagnostics.checkedAt;
+          state.lastApiVersion = diagnostics.apiVersion;
+          writeDesktopState(state);
+        }
+      }
+      return diagnostics;
     });
 
     ipcMain.handle('desktop:get-token', () => readStoredToken());
@@ -272,16 +439,21 @@ if (!gotLock) {
       packaged: String(app.isPackaged),
       signingStatus: 'unsigned',
       userDataPath: app.getPath('userData'),
-      exePath: app.getPath('exe')
+      exePath: app.getPath('exe'),
+      allowInsecureLocalhost: String(allowInsecureLocalhost())
     }));
 
     ipcMain.handle('desktop:open-external-oauth', async (_event, rawUrl: string) => {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== 'https:' || parsed.hostname !== 'accounts.google.com') {
-        throw new Error('Only official https://accounts.google.com OAuth URLs may be opened externally');
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:' || parsed.hostname !== 'accounts.google.com') {
+          return { ok: false, errorMessage: 'Only official https://accounts.google.com OAuth URLs may be opened externally.' };
+        }
+        await shell.openExternal(parsed.toString());
+        return { ok: true };
+      } catch {
+        return { ok: false, errorMessage: 'Invalid OAuth URL.' };
       }
-      await shell.openExternal(parsed.toString());
-      return { ok: true };
     });
 
     ipcMain.handle('desktop:open-policy-url', async (_event, rawUrl: string) => {
@@ -305,17 +477,21 @@ if (!gotLock) {
         'render.com',
         'developers.cloudflare.com'
       ]);
-      const parsed = new URL(rawUrl);
-      if (
-        parsed.protocol !== 'https:' ||
-        parsed.username ||
-        parsed.password ||
-        !allowedHosts.has(parsed.hostname.toLowerCase())
-      ) {
-        throw new Error('Only allowlisted official HTTPS provider documentation or policy URLs may be opened');
+      try {
+        const parsed = new URL(rawUrl);
+        if (
+          parsed.protocol !== 'https:' ||
+          parsed.username ||
+          parsed.password ||
+          !allowedHosts.has(parsed.hostname.toLowerCase())
+        ) {
+          return { ok: false, errorMessage: 'Only allowlisted official HTTPS provider URLs may be opened.' };
+        }
+        await shell.openExternal(parsed.toString());
+        return { ok: true };
+      } catch {
+        return { ok: false, errorMessage: 'Invalid documentation URL.' };
       }
-      await shell.openExternal(parsed.toString());
-      return { ok: true };
     });
 
     ipcMain.handle(
@@ -331,8 +507,22 @@ if (!gotLock) {
         }
       ) => {
         const state = readDesktopState();
-        const base = validateApiUrl(state.apiBaseUrl);
-        const targetUrl = `${base}${args.path.startsWith('/') ? args.path : `/${args.path}`}`;
+        const validation = validateCloudApiUrl(state.apiBaseUrl, {
+          allowInsecureLocalhost: allowInsecureLocalhost()
+        });
+        if (!validation.valid || !validation.normalizedUrl) {
+          return {
+            ok: false,
+            status: 0,
+            errorCode: validation.code ?? 'API_NOT_CONFIGURED',
+            errorMessage: validation.reason ?? 'CLOUD API NOT CONFIGURED.',
+            correlationId: null,
+            data: { error: validation.code ?? 'API_NOT_CONFIGURED', message: validation.reason ?? 'CLOUD API NOT CONFIGURED.' }
+          };
+        }
+
+        const safePath = typeof args.path === 'string' && args.path.startsWith('/') ? args.path : `/${String(args.path ?? '')}`;
+        const targetUrl = `${validation.normalizedUrl}${safePath}`;
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           ...(args.headers ?? {})
@@ -344,25 +534,73 @@ if (!gotLock) {
           }
         }
 
-        const response = await net.fetch(targetUrl, {
-          method: args.method,
-          headers,
-          body: args.body !== undefined ? JSON.stringify(args.body) : undefined
-        });
-
-        const text = await response.text();
-        let data: unknown = null;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
         try {
-          data = text ? JSON.parse(text) : null;
-        } catch {
-          data = { raw: text };
-        }
+          const response = await net.fetch(targetUrl, {
+            method: args.method,
+            headers,
+            redirect: 'manual',
+            signal: controller.signal,
+            body: args.body !== undefined ? JSON.stringify(args.body) : undefined
+          });
+          const correlationId = response.headers.get('x-correlation-id');
+          if (response.status >= 300 && response.status < 400) {
+            return {
+              ok: false,
+              status: response.status,
+              errorCode: 'INVALID_CLOUD_URL',
+              errorMessage: 'API returned an unexpected redirect; credentials will not be forwarded.',
+              correlationId,
+              data: { error: 'INVALID_CLOUD_URL', message: 'API returned an unexpected redirect.' }
+            };
+          }
 
-        return {
-          ok: response.ok,
-          status: response.status,
-          data
-        };
+          const text = await response.text();
+          let data: unknown = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch {
+            if (!response.ok) {
+              return {
+                ok: false,
+                status: response.status,
+                errorCode: mapHttpErrorCode(response.status),
+                errorMessage: `Cloud API returned HTTP ${response.status}.`,
+                correlationId,
+                data: { error: mapHttpErrorCode(response.status), message: `HTTP ${response.status}` }
+              };
+            }
+            return {
+              ok: false,
+              status: response.status,
+              errorCode: 'API_INVALID_RESPONSE',
+              errorMessage: 'Cloud API returned an invalid non-JSON response.',
+              correlationId,
+              data: { error: 'API_INVALID_RESPONSE', message: 'Non-JSON response' }
+            };
+          }
+
+          return {
+            ok: response.ok,
+            status: response.status,
+            errorCode: response.ok ? null : mapHttpErrorCode(response.status),
+            correlationId,
+            data
+          };
+        } catch (err) {
+          const classified = classifyNetworkError(err);
+          return {
+            ok: false,
+            status: 0,
+            errorCode: classified.code,
+            errorMessage: classified.message,
+            correlationId: null,
+            data: { error: classified.code, message: classified.message }
+          };
+        } finally {
+          clearTimeout(timer);
+        }
       }
     );
 
@@ -370,27 +608,42 @@ if (!gotLock) {
       'desktop:api-request-binary',
       async (_event, args: { path: string }) => {
         if (!args.path.startsWith('/api/v1/media/assets/') || !args.path.endsWith('/content')) {
-          throw new Error('Binary fetch restricted strictly to authenticated media asset content endpoints');
+          return { ok: false, status: 403, errorCode: 'API_FORBIDDEN', errorMessage: 'Binary fetch restricted strictly to media asset content endpoints.', contentType: '', base64: '' };
         }
         const state = readDesktopState();
-        const base = validateApiUrl(state.apiBaseUrl);
-        const targetUrl = `${base}${args.path}`;
+        const validation = validateCloudApiUrl(state.apiBaseUrl, { allowInsecureLocalhost: allowInsecureLocalhost() });
+        if (!validation.valid || !validation.normalizedUrl) {
+          return { ok: false, status: 0, errorCode: validation.code ?? 'API_NOT_CONFIGURED', errorMessage: validation.reason ?? 'CLOUD API NOT CONFIGURED.', contentType: '', base64: '' };
+        }
         const headers: Record<string, string> = {};
         const token = readStoredToken();
-        if (token) {
-          headers.Authorization = `Bearer ${token}`;
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
+        try {
+          const response = await net.fetch(`${validation.normalizedUrl}${args.path}`, {
+            method: 'GET',
+            headers,
+            redirect: 'manual',
+            signal: controller.signal
+          });
+          const arrayBuf = await response.arrayBuffer();
+          if (arrayBuf.byteLength > 25 * 1024 * 1024) {
+            return { ok: false, status: 413, errorCode: 'API_INVALID_RESPONSE', errorMessage: 'Preview asset exceeds 25 MB desktop safety limit.', contentType: '', base64: '' };
+          }
+          return {
+            ok: response.ok,
+            status: response.status,
+            contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+            base64: Buffer.from(arrayBuf).toString('base64')
+          };
+        } catch (err) {
+          const classified = classifyNetworkError(err);
+          return { ok: false, status: 0, errorCode: classified.code, errorMessage: classified.message, contentType: '', base64: '' };
+        } finally {
+          clearTimeout(timer);
         }
-        const response = await net.fetch(targetUrl, { method: 'GET', headers });
-        const arrayBuf = await response.arrayBuffer();
-        if (arrayBuf.byteLength > 25 * 1024 * 1024) {
-          throw new Error('Preview asset exceeds 25 MB desktop safety limit');
-        }
-        return {
-          ok: response.ok,
-          status: response.status,
-          contentType: response.headers.get('content-type') ?? 'application/octet-stream',
-          base64: Buffer.from(arrayBuf).toString('base64')
-        };
       }
     );
 
@@ -411,15 +664,19 @@ if (!gotLock) {
           const result = await mainWindow!.webContents.executeJavaScript(
             `(async () => {
               const title = document.title;
-              const rootText = document.getElementById('root')?.innerText?.slice(0, 200) ?? '';
+              const rootText = document.getElementById('root')?.innerText?.slice(0, 400) ?? '';
               const hasBridge = Boolean(window.autotubeDesktop);
-              const health = hasBridge ? await window.autotubeDesktop.apiRequest({ method: 'GET', path: '/api/health', includeAuth: false }) : null;
+              const cfg = hasBridge ? await window.autotubeDesktop.getConfig() : null;
+              const healthDiag = hasBridge ? await window.autotubeDesktop.verifyHealth() : null;
+              const rejectLocal = hasBridge ? await window.autotubeDesktop.saveApiUrl('http://127.0.0.1:4000') : null;
+              const rejectMeta = hasBridge ? await window.autotubeDesktop.saveApiUrl('https://169.254.169.254') : null;
+              const rejectHttp = hasBridge ? await window.autotubeDesktop.saveApiUrl('http://api.example.com') : null;
               const runtime = hasBridge ? await window.autotubeDesktop.getRuntimeInfo() : null;
-              return { title, hasBridge, rootLength: rootText.length, health, runtime };
+              return { title, hasBridge, rootText, cfg, healthDiag, rejectLocal, rejectMeta, rejectHttp, runtime };
             })()`
           );
           process.stdout.write(`ELECTRON_SMOKE_RESULT:${JSON.stringify(result)}\n`);
-          app.exit(result.hasBridge && result.rootLength > 0 ? 0 : 1);
+          app.exit(result.hasBridge && result.rootText.length > 0 ? 0 : 1);
         } catch (err) {
           process.stderr.write(`ELECTRON_SMOKE_ERROR:${err instanceof Error ? err.message : String(err)}\n`);
           app.exit(1);

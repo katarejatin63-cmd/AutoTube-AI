@@ -1,6 +1,7 @@
 # API_DOCUMENTATION.md — Cloud API Contracts (Phase 9)
 
 Base path: `/api/v1` (plus `/api/health`).
+- **`GET /api/health` (Public, non-sensitive — updated Phase 10.1):** Returns `{ status: 'ok' | 'degraded', service: 'autotube-cloud-api', version: '0.1.0', database: { driver, connected, error }, worker: { status: 'CONNECTED' | 'UNAVAILABLE' | 'UNKNOWN', activeCount }, scheduler: { status: 'CONFIGURED' | 'UNAVAILABLE' | 'UNKNOWN' }, timestamp }` (`200` when DB connected, `503` when DB offline). Zero secrets, worker IDs, or DB credentials exposed.
 - Owner routes: `Authorization: Bearer <sessionToken>`.
 - Bootstrap: `X-Bootstrap-Token` | Worker: `X-Worker-Token` | Scheduler: `X-Scheduler-Token`.
 - Global JSON body limit: `100 KB`. Route-scoped caps apply **strictly** to `POST /api/v1/media/assets/upload` (`7 MB`) and `POST /api/v1/workers/render-jobs/:id/upload-output` (`65 MB`).
