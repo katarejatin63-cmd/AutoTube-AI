@@ -9,7 +9,7 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "REPLACE_WITH_YOUR_HYPERDRIVE_CONFIG_ID"
+      "id": "abc955ad219b47a3b38a42eb9a943a6c"
     }
   ],
   "vars": {
@@ -32,7 +32,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "REPLACE_WITH_YOUR_STAGING_HYPERDRIVE_CONFIG_ID"
+          "id": "abc955ad219b47a3b38a42eb9a943a6c"
         }
       ],
       "vars": {
