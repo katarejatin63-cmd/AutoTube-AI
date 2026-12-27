@@ -8,6 +8,8 @@ dist-electron/
 build/
 out/
 release/
+.wrangler/
+.wrangler-dry-run/
 
 # Environment & Secrets (NEVER commit)
 .env

@@ -8,7 +8,12 @@
 3. Apply migrations `001` through `007`:
    `pnpm --filter @autotube/shared build && pnpm --filter @autotube/api build && pnpm --filter @autotube/api migrate`
 
-## 2. Cloud API Setup (Render Free Web Service — Native Node, No Docker)
+## 2. Cloud API Setup (Primary: Cloudflare Workers + Hyperdrive — See [CLOUDFLARE_DEPLOYMENT.md](CLOUDFLARE_DEPLOYMENT.md))
+- Primary deployment target is `workers/cloudflare-api` (`autotube-cloud-api`, `nodejs_compat`, `cloudflare:node` `httpServerHandler`, zero `node:sqlite`, zero FFmpeg).
+- Requires an owner-provisioned Hyperdrive config (`--caching-disabled`) pointing at external PostgreSQL (`001`–`011`) and `wrangler secret put` for secrets (`TOKEN_ENCRYPTION_KEY`, `OWNER_BOOTSTRAP_SECRET`, `WORKER_SHARED_SECRET`, `SCHEDULER_SHARED_SECRET`).
+- **Do NOT enable Cloudflare R2 checkout** (requires credit card / usage-based billing under INR 0 policy).
+
+### Legacy Alternative: Render Free Web Service (Native Node, No Docker)
 1. Push repository to a private GitHub repository and connect to Render Free Web Service.
 2. Build Command: `pnpm install --frozen-lockfile && pnpm --filter @autotube/shared build && pnpm --filter @autotube/api build`
 3. Start Command: `node packages/api/dist/server.js`

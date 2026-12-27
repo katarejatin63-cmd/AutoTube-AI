@@ -1,0 +1,48 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "autotube-cloud-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-23",
+  "compatibility_flags": ["nodejs_compat"],
+  // Production Hyperdrive binding (create with --caching-disabled for transactional auth/security consistency).
+  // Do NOT put account IDs, connection strings, or secrets in this file.
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "REPLACE_WITH_YOUR_HYPERDRIVE_CONFIG_ID"
+    }
+  ],
+  "vars": {
+    "NODE_ENV": "production",
+    "STORAGE_DRIVER": "postgres",
+    "ALLOWED_ORIGINS": "https://app.invalid",
+    "YOUTUBE_LIVE_PUBLISHING_ENABLED": "false",
+    "AI_EXTERNAL_PROVIDERS_VERIFIED": "false",
+    "GOOGLE_OAUTH_TESTING_MODE": "true",
+    "MAX_DAILY_WORKER_RUNS": "12",
+    "MAX_MONTHLY_WORKER_RUNS": "100",
+    "MAX_MONTHLY_WORKER_MINUTES": "1500",
+    "SCHEDULER_DISPATCH_COOLDOWN_SEC": "600",
+    "ARTIFACT_STORAGE_PROVIDER": "supabase"
+  },
+  // Staging environment placeholder (uses separate Hyperdrive config & secrets; zero R2 bindings enabled)
+  "env": {
+    "staging": {
+      "name": "autotube-cloud-api-staging",
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "REPLACE_WITH_YOUR_STAGING_HYPERDRIVE_CONFIG_ID"
+        }
+      ],
+      "vars": {
+        "NODE_ENV": "production",
+        "STORAGE_DRIVER": "postgres",
+        "ALLOWED_ORIGINS": "https://staging.invalid",
+        "YOUTUBE_LIVE_PUBLISHING_ENABLED": "false",
+        "AI_EXTERNAL_PROVIDERS_VERIFIED": "false",
+        "GOOGLE_OAUTH_TESTING_MODE": "true"
+      }
+    }
+  }
+}

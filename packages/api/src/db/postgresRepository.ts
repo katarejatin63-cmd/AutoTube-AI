@@ -185,28 +185,54 @@ import type {
   StoredUserRecord
 } from './types.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS_DIR = path.resolve(__dirname, '../../migrations');
+export interface PostgresRepositoryOptions {
+  max?: number;
+  idleTimeoutMillis?: number;
+  connectionTimeoutMillis?: number;
+  skipMigrations?: boolean;
+  /** Optional dynamic Pool resolver (e.g., AsyncLocalStorage per-request Pool for Cloudflare Hyperdrive). */
+  poolProvider?: () => Pool;
+}
 
 export class PostgresRepository implements StorageRepository {
   public readonly driver = 'postgres' as const;
-  private readonly pool: Pool;
+  private readonly staticPool: Pool | null;
+  private readonly poolProvider?: () => Pool;
+  private readonly skipMigrations: boolean;
 
-  constructor(databaseUrl: string) {
-    this.pool = new Pool({
-      connectionString: databaseUrl,
-      max: 10,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000
-    });
+  constructor(databaseUrl: string, options?: PostgresRepositoryOptions) {
+    this.skipMigrations = Boolean(options?.skipMigrations);
+    this.poolProvider = options?.poolProvider;
+    this.staticPool = this.poolProvider
+      ? null
+      : new Pool({
+          connectionString: databaseUrl,
+          max: options?.max ?? 10,
+          idleTimeoutMillis: options?.idleTimeoutMillis ?? 30_000,
+          connectionTimeoutMillis: options?.connectionTimeoutMillis ?? 5_000
+        });
+  }
+
+  private get pool(): Pool {
+    if (this.poolProvider) {
+      return this.poolProvider();
+    }
+    if (!this.staticPool) {
+      throw new Error('PostgresRepository pool is not initialized');
+    }
+    return this.staticPool;
   }
 
   async initialize(): Promise<void> {
-    const files = (await fs.readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
+    if (this.skipMigrations) {
+      return;
+    }
+    const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../migrations');
+    const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     const client = await this.pool.connect();
     try {
       for (const file of files) {
-        const sql = await fs.readFile(path.join(MIGRATIONS_DIR, file), 'utf8');
+        const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
         await client.query('BEGIN');
         try {
           const checkTable = await client.query<{ exists: boolean }>(
@@ -249,7 +275,9 @@ export class PostgresRepository implements StorageRepository {
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    if (this.staticPool) {
+      await this.staticPool.end();
+    }
   }
 
   async getUserCount(): Promise<number> {

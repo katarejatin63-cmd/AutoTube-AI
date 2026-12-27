@@ -431,6 +431,25 @@ export class BackblazeB2ArtifactStorage implements ArtifactStorageAdapter {
   }
 }
 
+export class UnconfiguredCloudStorageAdapter implements ArtifactStorageAdapter {
+  public readonly providerName = 'unconfigured_cloud_storage';
+  public readonly maxSingleFileBytes = 0;
+  public readonly maxTotalBytes = 0;
+
+  async putObject(): Promise<StorageObjectRecord> {
+    throw new Error('CLOUD_STORAGE_NOT_CONFIGURED: Configure supabase or backblaze_b2 private storage in production (local_temp is prohibited on Cloudflare Workers).');
+  }
+  async readObject(): Promise<Buffer> {
+    throw new Error('CLOUD_STORAGE_NOT_CONFIGURED: Private cloud storage adapter is not configured.');
+  }
+  async deleteObject(): Promise<void> {
+    throw new Error('CLOUD_STORAGE_NOT_CONFIGURED: Private cloud storage adapter is not configured.');
+  }
+  async runCleanup(): Promise<CleanupReport> {
+    return { scanned: 0, deleted: 0, errors: ['CLOUD_STORAGE_NOT_CONFIGURED'] };
+  }
+}
+
 export function createArtifactStorageAdapter(
   config: AppConfig,
   repo: StorageRepository
@@ -459,6 +478,9 @@ export function createArtifactStorageAdapter(
       );
     case 'local_temp':
     default:
+      if (config.nodeEnv === 'production') {
+        return new UnconfiguredCloudStorageAdapter();
+      }
       return new LocalTempArtifactStorage(
         config.artifactStorage.localRoot,
         repo,
