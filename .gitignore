@@ -26,6 +26,7 @@ tmp/
 *.mp3
 *.wav
 *.png
+!apps/desktop/assets/branding/*.png
 *.jpg
 *.srt
 *.vtt

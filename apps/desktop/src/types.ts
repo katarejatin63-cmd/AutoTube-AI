@@ -16,7 +16,8 @@ export type NavSection =
   | 'settings';
 
 export interface DesktopBridge {
-  getConfig: () => Promise<{ apiBaseUrl: string; hasToken: boolean; keyringAvailable: boolean }>;
+  getConfig: () => Promise<{ apiBaseUrl: string; hasToken: boolean; keyringAvailable: boolean; onboardingCompleted?: boolean }>;
+  completeOnboarding?: () => Promise<{ ok: boolean }>;
   saveApiUrl: (apiBaseUrl: string) => Promise<{ apiBaseUrl: string }>;
   getToken: () => Promise<string | null>;
   setToken: (token: string | null) => Promise<{ ok: boolean }>;

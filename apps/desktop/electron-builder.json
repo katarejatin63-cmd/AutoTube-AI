@@ -1,0 +1,58 @@
+{
+  "appId": "com.autotubeai.desktop",
+  "productName": "AutoTube AI",
+  "copyright": "Copyright © 2026 katarejatin63-cmd",
+  "directories": {
+    "output": "../../release",
+    "buildResources": "assets/branding"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "assets/branding/logo.png",
+    "assets/branding/logo.svg",
+    "assets/branding/splash.png",
+    "assets/branding/icon.ico",
+    "package.json",
+    "!**/*.map",
+    "!**/.env*",
+    "!**/__tests__/**",
+    "!**/node_modules/**"
+  ],
+  "asar": true,
+  "compression": "normal",
+  "extraMetadata": {
+    "author": "katarejatin63-cmd",
+    "description": "Autonomous YouTube Intelligence & Video Production"
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "assets/branding/icon.ico",
+    "executableName": "AutoTubeAI",
+    "artifactName": "AutoTube-AI-Setup-${version}-x64.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "AutoTube AI",
+    "menuCategory": false,
+    "installerIcon": "assets/branding/icon.ico",
+    "uninstallerIcon": "assets/branding/icon.ico",
+    "installerHeaderIcon": "assets/branding/icon.ico",
+    "installerHeader": "assets/branding/installerHeader.bmp",
+    "installerSidebar": "assets/branding/installerSidebar.bmp",
+    "uninstallDisplayName": "AutoTube AI",
+    "deleteAppDataOnUninstall": false,
+    "runAfterFinish": true
+  },
+  "publish": null
+}

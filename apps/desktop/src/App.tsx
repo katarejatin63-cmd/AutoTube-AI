@@ -25,6 +25,7 @@ import type {
   UserSummary
 } from '@autotube/shared';
 import { apiClient, ApiClientError, getApiBaseUrl, setApiBaseUrl } from './apiClient';
+import logoSvg from '../assets/branding/logo.svg';
 import { AuthGate } from './components/AuthGate';
 import { AutomationView } from './components/AutomationView';
 import { ChannelBrainView } from './components/ChannelBrainView';
@@ -192,9 +193,11 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-header">
-          <div className="brand-mark">
-            <Shield size={16} />
-          </div>
+          <img
+            src={logoSvg}
+            alt="AutoTube AI logo"
+            style={{ width: 34, height: 34, borderRadius: 8, display: 'block', flexShrink: 0 }}
+          />
           <div>
             <div className="brand-title">AUTOTUBE AI</div>
             <div className="brand-sub">v0.1.0 • Control Centre</div>
@@ -449,36 +452,63 @@ export function App() {
           )}
 
           {section === 'settings' && (
-            <div className="card">
-              <div className="card-header">
-                <h3 className="card-title">Control Centre & Cloud Connection Settings</h3>
-              </div>
-              <div className="form-grid" style={{ marginBottom: 16 }}>
-                <div className="field">
-                  <label>Cloud API Base URL</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      value={settingsApiInput}
-                      onChange={(e) => setSettingsApiInput(e.target.value)}
-                      style={{ flex: 1 }}
-                    />
-                    <button type="button" className="btn primary" onClick={() => void handleSaveSettingsUrl()}>
-                      Save & Test
-                    </button>
+            <>
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Control Centre &amp; Cloud Connection Settings</h3>
+                </div>
+                <div className="form-grid" style={{ marginBottom: 16 }}>
+                  <div className="field">
+                    <label>Cloud API Base URL</label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        value={settingsApiInput}
+                        onChange={(e) => setSettingsApiInput(e.target.value)}
+                        style={{ flex: 1 }}
+                      />
+                      <button type="button" className="btn primary" onClick={() => void handleSaveSettingsUrl()}>
+                        Save &amp; Test
+                      </button>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Zero-Cost Policy</label>
+                    <input readOnly value="Hard limit: ₹0 (No paid APIs, no Docker, no auto-billing)" />
                   </div>
                 </div>
-                <div className="field">
-                  <label>Zero-Cost Policy</label>
-                  <input readOnly value="Hard limit: ₹0 (No paid APIs, no Docker, no auto-billing)" />
+                <div className="alert info">
+                  Cloud-only execution architecture: AI inference, media generation, FFmpeg rendering, scheduling, and YouTube uploads execute exclusively through the configured cloud API and workers.
                 </div>
               </div>
 
-              {runtimeInfo && (
-                <div className="alert info mono">
-                  Desktop Shell: Electron {runtimeInfo.electronVersion} • {runtimeInfo.platform}/{runtimeInfo.arch} • Local rendering disabled (cloud-only production architecture).
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">About AutoTube AI &amp; Release Information</h3>
                 </div>
-              )}
-            </div>
+                <div style={{ display: 'flex', gap: 16, alignItems: 'center', marginBottom: 16 }}>
+                  <img src={logoSvg} alt="AutoTube AI" style={{ width: 64, height: 64, borderRadius: 14 }} />
+                  <div>
+                    <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: '0.03em' }}>AUTOTUBE AI</div>
+                    <div className="muted">Autonomous YouTube Intelligence &amp; Video Production</div>
+                    <div className="mono muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      Version: {runtimeInfo?.appVersion ?? '0.1.0'} • App ID: {runtimeInfo?.appId ?? 'com.autotubeai.desktop'} • Publisher: katarejatin63-cmd
+                    </div>
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <tbody>
+                      <tr><td className="muted">Electron / Chromium</td><td className="mono">{runtimeInfo ? `Electron ${runtimeInfo.electronVersion} / Chromium ${runtimeInfo.chromeVersion}` : 'Browser preview mode'}</td></tr>
+                      <tr><td className="muted">Platform / Architecture</td><td className="mono">{runtimeInfo ? `${runtimeInfo.platform} / ${runtimeInfo.arch}` : 'web'}</td></tr>
+                      <tr><td className="muted">Packaging Mode</td><td className="mono">{runtimeInfo ? (runtimeInfo.packaged === 'true' ? 'Installed NSIS Windows App' : 'Development Build') : 'Browser'}</td></tr>
+                      <tr><td className="muted">Code Signing Status</td><td className="mono">Unsigned (INR 0 budget — no EV/OV cert purchased; SmartScreen warning may appear)</td></tr>
+                      <tr><td className="muted">User Data Directory</td><td className="mono">{runtimeInfo?.userDataPath ?? 'Browser localStorage (dev only)'}</td></tr>
+                      <tr><td className="muted">Update Strategy</td><td className="muted">Manual verified installer updates via GitHub Releases (no unverified auto-downloader/executor). User data is preserved across upgrades.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
           )}
         </main>
       </div>

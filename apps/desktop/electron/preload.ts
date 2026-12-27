@@ -16,6 +16,7 @@ export interface DesktopApiResponse {
 
 contextBridge.exposeInMainWorld('autotubeDesktop', {
   getConfig: () => ipcRenderer.invoke('desktop:get-config'),
+  completeOnboarding: () => ipcRenderer.invoke('desktop:complete-onboarding'),
   saveApiUrl: (apiBaseUrl: string) => ipcRenderer.invoke('desktop:save-api-url', apiBaseUrl),
   getToken: () => ipcRenderer.invoke('desktop:get-token'),
   setToken: (token: string | null) => ipcRenderer.invoke('desktop:set-token', token),

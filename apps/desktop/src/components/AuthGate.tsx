@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Shield, Server, RefreshCw } from 'lucide-react';
+import { Server, RefreshCw, CheckCircle2 } from 'lucide-react';
 import type { HealthStatusResponse, UserSummary } from '@autotube/shared';
+import logoSvg from '../../assets/branding/logo.svg';
 import { apiClient, setApiBaseUrl } from '../apiClient';
 
 interface AuthGateProps {
@@ -63,13 +64,23 @@ export function AuthGate({
     <div className="auth-wrap">
       <div className="auth-card">
         <div className="brand-header" style={{ paddingLeft: 0 }}>
-          <div className="brand-mark">
-            <Shield size={16} />
-          </div>
+          <img
+            src={logoSvg}
+            alt="AutoTube AI logo"
+            style={{ width: 42, height: 42, borderRadius: 10, display: 'block', flexShrink: 0 }}
+          />
           <div>
             <div className="brand-title">AUTOTUBE AI</div>
-            <div className="brand-sub">Cloud Control Centre • Phase 1</div>
+            <div className="brand-sub">Autonomous YouTube Intelligence &amp; Video Production • v0.1.0</div>
           </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+          <span className="badge accent">1. Configure Cloud API</span>
+          <span className={`badge ${health?.database.connected ? 'ok' : 'warn'}`}>
+            {health?.database.connected && <CheckCircle2 size={11} />} 2. Verify Connection
+          </span>
+          <span className="badge">3. Owner Auth</span>
         </div>
 
         <div className="card" style={{ marginBottom: 16, padding: 12 }}>
@@ -105,7 +116,7 @@ export function AuthGate({
         </h2>
         <p className="muted" style={{ margin: '0 0 16px', fontSize: 13 }}>
           {initialized
-            ? 'Authenticate against your AutoTube Cloud API to manage channels and automation.'
+            ? 'Authenticate against your AutoTube Cloud API to manage channels and automation. The desktop app never runs a local production backend or hidden local renderer.'
             : 'Create the single V1 primary owner account. Password requires at least 12 characters.'}
         </p>
 

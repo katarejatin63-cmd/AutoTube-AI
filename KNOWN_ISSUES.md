@@ -27,3 +27,8 @@
    - Express in-memory rate limiters and runtime block counters reset on API restart; multi-instance deployments require shared edge/Redis rate-limit storage.
    - Threat monitoring and prompt-injection detection use **deterministic rules only** (NOT AI/ML anomaly detection); novel obfuscated injections or volumetric DDoS require external cloud-edge protection and independent backend policy enforcement.
    - Automated tests verify implemented controls but do **not** constitute third-party penetration testing or formal security certification.
+9. **Unsigned Windows Installer & Unprovisioned Live Cloud E2E (Phase 10):**
+   - `AutoTube-AI-Setup-0.1.0-x64.exe` is **unsigned** (INR 0 budget — no EV/OV code-signing certificate purchased). Windows SmartScreen / Defender may display an unknown-publisher notice on downloaded copies.
+   - `publish: null` disables unverified automatic self-updates; upgrades use manual verified GitHub Releases installers with SHA-256 verification.
+   - Actual project version is `0.1.0` (not `1.0.0`), so the installer filename accurately reflects `AutoTube-AI-Setup-0.1.0-x64.exe`.
+   - Live remote cloud E2E (PostgreSQL, Render, GitHub Actions, Cloudflare Cron, Supabase/B2) remains **`BLOCKED` / `UNVERIFIED`** because no remote accounts or secrets exist in this workspace.
