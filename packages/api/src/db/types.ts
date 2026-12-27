@@ -1,8 +1,16 @@
 import type {
   AiProviderStateRecord,
   AiUsageRecord,
+  AnalyticsDataFreshness,
+  AnalyticsInsightRecord,
+  AnalyticsMetricHistoryRecord,
+  AnalyticsReportRecord,
+  AnalyticsSyncJobRecord,
+  AnalyticsSyncState,
+  AnalyticsVerificationStatus,
   AudioNormalizationMetadata,
   AutopilotPolicy,
+  ChannelAnalyticsSnapshotRecord,
   ChannelConfigInput,
   ChannelConfigUpdate,
   ChannelMemoryRecord,
@@ -15,11 +23,16 @@ import type {
   ContentCandidateStatus,
   CreateChannelMemorySchema,
   CreateTaskInput,
+  CredentialHistoryRecord,
   DashboardOverviewResponse,
   DataDeletionCategory,
   DataDeletionResult,
   FfprobeQaReport,
   GenerationHistoryRecord,
+  IntegrationCategory,
+  IntegrationConnectionState,
+  IntegrationPricingClassification,
+  IntegrationSecretKind,
   MediaAssetOrigin,
   MediaAssetRecord,
   MediaAssetType,
@@ -32,6 +45,9 @@ import type {
   MemoryCategory,
   MemoryConfirmationStatus,
   PrivacyInventorySummary,
+  ProviderSelectionPolicyInput,
+  ProviderSelectionPolicyRecord,
+  ProviderSwitchEventRecord,
   PublicationScheduleState,
   RefreshTokenStatus,
   RenderFormat,
@@ -43,6 +59,7 @@ import type {
   ResearchSessionRecord,
   ResearchSourceRecord,
   ResearchSourceType,
+  RetentionPoint,
   ScriptSection,
   ScriptVersionRecord,
   SecurityEventRecord,
@@ -56,6 +73,7 @@ import type {
   SkillRecord,
   SkillSecurityStatus,
   StorageAssetCategory,
+  StoredCredentialSummary,
   StoryboardRecord,
   StoryboardScene,
   SubtitleFormat,
@@ -67,6 +85,7 @@ import type {
   UploadJobState,
   UserConsentRecord,
   UserSummary,
+  VideoAnalyticsRecord,
   VideoFormat,
   VideoProjectRecord,
   WorkerHeartbeatInput,
@@ -941,4 +960,183 @@ export interface StorageRepository {
     deletedObjectKeys: string[];
     preservedAuditEventsCount: number;
   }>;
+
+  // Phase 8: Analytics Intelligence Engine
+  createOrGetAnalyticsSyncJob(input: {
+    userId: string;
+    channelId: string;
+    idempotencyKey: string;
+    syncMode: 'manual' | 'scheduled' | 'incremental';
+    state: AnalyticsSyncState;
+    startDate: string;
+    endDate: string;
+    sourceApi: string;
+    metricsRequested: string[];
+  }): Promise<{ job: AnalyticsSyncJobRecord; created: boolean }>;
+  finishAnalyticsSyncJob(
+    jobId: string,
+    input: {
+      state: AnalyticsSyncState;
+      rowsSynced: number;
+      quotaUnitsUsed: number;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      incrementRetry?: boolean;
+    }
+  ): Promise<AnalyticsSyncJobRecord | null>;
+  listAnalyticsSyncJobs(userId: string, channelId: string, limit?: number): Promise<AnalyticsSyncJobRecord[]>;
+  upsertChannelAnalyticsSnapshot(input: {
+    userId: string;
+    channelId: string;
+    periodStart: string;
+    periodEnd: string;
+    sourceApi: string;
+    views: number | null;
+    estimatedMinutesWatched: number | null;
+    averageViewDurationSec: number | null;
+    subscribersGained: number | null;
+    subscribersLost: number | null;
+    likes: number | null;
+    comments: number | null;
+    shares: number | null;
+    impressions: number | null;
+    impressionCtr: number | null;
+    verificationStatus: AnalyticsVerificationStatus;
+    dataFreshness: AnalyticsDataFreshness;
+    rawMetadata?: Record<string, unknown>;
+  }): Promise<ChannelAnalyticsSnapshotRecord>;
+  listChannelAnalyticsSnapshots(userId: string, channelId: string, limit?: number): Promise<ChannelAnalyticsSnapshotRecord[]>;
+  upsertVideoAnalytics(input: {
+    userId: string;
+    channelId: string;
+    youtubeVideoId: string;
+    title: string;
+    publishedAt: string | null;
+    periodStart: string;
+    periodEnd: string;
+    sourceApi: string;
+    views: number | null;
+    estimatedMinutesWatched: number | null;
+    averageViewDurationSec: number | null;
+    audienceWatchRatioAvg: number | null;
+    impressions: number | null;
+    impressionCtr: number | null;
+    subscribersGained: number | null;
+    likes: number | null;
+    comments: number | null;
+    shares: number | null;
+    topicTag: string | null;
+    language: string | null;
+    format: string | null;
+    verificationStatus: AnalyticsVerificationStatus;
+    dataFreshness: AnalyticsDataFreshness;
+    retentionCurve: RetentionPoint[];
+  }): Promise<VideoAnalyticsRecord>;
+  listVideoAnalytics(userId: string, channelId: string): Promise<VideoAnalyticsRecord[]>;
+  upsertAnalyticsMetricHistory(input: {
+    userId: string;
+    channelId: string;
+    youtubeVideoId?: string | null;
+    metricName: string;
+    metricValue: number | null;
+    reportingPeriodStart: string;
+    reportingPeriodEnd: string;
+    sourceApi: string;
+    verificationStatus: AnalyticsVerificationStatus;
+    dataFreshness: AnalyticsDataFreshness;
+  }): Promise<void>;
+  listAnalyticsMetricHistory(userId: string, channelId: string, limit?: number): Promise<AnalyticsMetricHistoryRecord[]>;
+  createAnalyticsInsight(input: {
+    userId: string;
+    channelId: string;
+    insightType: AnalyticsInsightRecord['insightType'];
+    title: string;
+    summary: string;
+    evidence: Record<string, unknown>;
+    sampleSize: number;
+    confidenceLabel: AnalyticsInsightRecord['confidenceLabel'];
+    isDeterministic: boolean;
+    suggestedTopic: string | null;
+    correlationWarning: string;
+  }): Promise<AnalyticsInsightRecord>;
+  listAnalyticsInsights(userId: string, channelId: string): Promise<AnalyticsInsightRecord[]>;
+  updateAnalyticsInsightStatus(
+    userId: string,
+    channelId: string,
+    insightId: string,
+    status: 'confirmed' | 'dismissed'
+  ): Promise<AnalyticsInsightRecord | null>;
+  createAnalyticsReport(input: {
+    userId: string;
+    channelId: string;
+    reportType: string;
+    periodStart: string;
+    periodEnd: string;
+    summary: Record<string, unknown>;
+    isDeterministic: boolean;
+    sourceNote: string;
+  }): Promise<AnalyticsReportRecord>;
+  listAnalyticsReports(userId: string, channelId: string, limit?: number): Promise<AnalyticsReportRecord[]>;
+
+  // Phase 8: Credential Vault, Health & Provider Selection
+  listIntegrationCredentials(userId: string): Promise<StoredCredentialSummary[]>;
+  getIntegrationCredentialSummary(userId: string, integrationId: string): Promise<StoredCredentialSummary | null>;
+  getIntegrationCredentialWithSecret(
+    userId: string,
+    integrationId: string
+  ): Promise<{ summary: StoredCredentialSummary; encryptedPayload: string } | null>;
+  upsertIntegrationCredential(input: {
+    userId: string;
+    integrationId: string;
+    category: IntegrationCategory;
+    providerName: string;
+    secretKind: IntegrationSecretKind;
+    maskedIdentifier: string;
+    lastFour: string | null;
+    encryptedPayload: string;
+    keyVersion: string;
+    expectedVersionNumber?: number;
+    expiresAt: string | null;
+    rotationReminderAt: string | null;
+    healthState: IntegrationConnectionState;
+    pricingClassification: IntegrationPricingClassification;
+    ownerAuthorized: boolean;
+    actor: string;
+    action: string;
+    note?: string;
+  }): Promise<{ status: 'saved'; credential: StoredCredentialSummary } | { status: 'version_conflict'; currentVersion: number }>;
+  updateIntegrationCredentialHealth(input: {
+    userId: string;
+    integrationId: string;
+    healthState: IntegrationConnectionState;
+    quotaState?: string;
+    errorCategory?: string | null;
+    errorMessage?: string | null;
+    markVerified?: boolean;
+    markSuccessOp?: boolean;
+    markFailure?: boolean;
+    latencyMs?: number | null;
+    actor: string;
+    note?: string;
+  }): Promise<StoredCredentialSummary | null>;
+  deleteIntegrationCredential(userId: string, integrationId: string, actor: string, action?: 'deleted' | 'disconnected'): Promise<boolean>;
+  listCredentialHistory(userId: string, limit?: number): Promise<CredentialHistoryRecord[]>;
+  getProviderSelectionPolicy(userId: string, featureKey: string): Promise<ProviderSelectionPolicyRecord | null>;
+  listProviderSelectionPolicies(userId: string): Promise<ProviderSelectionPolicyRecord[]>;
+  upsertProviderSelectionPolicy(
+    userId: string,
+    featureKey: string,
+    input: ProviderSelectionPolicyInput & { activeProviderId?: string | null }
+  ): Promise<ProviderSelectionPolicyRecord>;
+  recordProviderSwitchEvent(input: {
+    userId: string;
+    featureKey: string;
+    previousProviderId: string | null;
+    newProviderId: string | null;
+    reason: string;
+    costClassification: IntegrationPricingClassification;
+    authorizationDecision: string;
+    result: string;
+  }): Promise<ProviderSwitchEventRecord>;
+  listProviderSwitchEvents(userId: string, limit?: number): Promise<ProviderSwitchEventRecord[]>;
 }

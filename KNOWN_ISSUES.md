@@ -18,3 +18,7 @@
    - Deleting local records or revoking OAuth in AutoTube AI does not delete videos already uploaded/published inside Google LLC / YouTube systems; those must be removed directly in YouTube Studio.
    - **V1 Single-Owner Restriction:** Multi-user/SaaS YouTube uploading cannot reuse V1's single-owner personal OAuth authorization model without separate legal entity review & Google OAuth verification.
    - `SemanticEmbeddingAdapter` remains `NOT_CONFIGURED`; executable third-party GitHub skills remain blocked (`disabled_executable`).
+7. **YouTube Analytics Impressions / CTR & Live Credential Probes (`BLOCKED` / `REQUIRES AUTHORIZATION` — Phase 8):**
+   - Targeted YouTube Analytics API v2 `reports.query` requests do not reliably return `impressions` or `impressionCtr`; those require separate **YouTube Reporting API** bulk reach jobs (not yet provisioned). AutoTube AI stores and displays them honestly as `null` (`Unavailable (API)`).
+   - Because live Google OAuth (`yt-analytics.readonly`), GitHub PAT, OpenRouter, and Gemini API keys are unconfigured/gated (`AI_EXTERNAL_PROVIDERS_VERIFIED=false`), Phase 8 analytics sync and provider health probes are verified against mocked transports only.
+   - `rotateAllVaultKeys` keeps the old key in the in-memory `fallbackKeyring` only for the running process; operators must update `TOKEN_ENCRYPTION_KEY` in their cloud deployment secret manager before restarting the API.

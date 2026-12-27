@@ -61,7 +61,8 @@ export function createYoutubeRouter(
           req.authUser!.id,
           payload.channelProfileId,
           payload.forceConsent,
-          payload.includeUploadScope
+          payload.includeUploadScope,
+          payload.includeAnalyticsScope
         );
         res.json(result);
       } catch (err) {

@@ -9,6 +9,7 @@ export type NavSection =
   | 'calendar'
   | 'automation'
   | 'analytics'
+  | 'integrations'
   | 'skills'
   | 'shield'
   | 'privacy'

@@ -24,8 +24,10 @@ By connecting a Google / YouTube account to AutoTube AI, the owner acknowledges 
    - Title, description, tags, category ID, language, explicit `privacyStatus` (`private | unlisted | public`), optional future `publishAt`, `madeForKids` declaration, rendered MP4 file bytes, and optional PNG/JPEG thumbnail bytes (`<= 2 MB`).
 3. **Post-Upload Verification (`videos.list?part=status,processingDetails`):**
    - YouTube video ID, `uploadStatus`, `processingStatus`, `privacyStatus`, `publishAt`, and rejection reasons.
+4. **Channel & Video Analytics (incremental `yt-analytics.readonly` scope, Phase 8):**
+   - Aggregate channel views, watch time (`estimatedMinutesWatched`), average view duration, subscribers gained/lost, likes, comments, shares, daily series, per-video summaries, and optional `elapsedVideoTimeRatio` retention points via YouTube Analytics API v2 `reports.query` (no YouTube Studio scraping). Unavailable metrics such as `impressions`/`impressionCtr` remain `null` honestly.
 
-AutoTube AI **does not** read private user emails, non-channel Drive/Gmail data, or request broad scopes such as `youtube.force-ssl` when `youtube.upload` is sufficient.
+AutoTube AI **does not** read private user emails, non-channel Drive/Gmail data, or request broad scopes such as `youtube.force-ssl` when `youtube.upload` or `yt-analytics.readonly` is sufficient. Integration API keys submitted in the Credential Center are encrypted at rest with key-versioned AES-256-GCM (`v2:<keyVersion>:`), never exposed in GET responses or frontend bundles, and excluded from AI skill execution contexts.
 
 ---
 

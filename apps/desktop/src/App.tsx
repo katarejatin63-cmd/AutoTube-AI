@@ -8,6 +8,7 @@ import {
   Cpu,
   FileCheck2,
   Film,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   RefreshCw,
@@ -29,6 +30,8 @@ import { AutomationView } from './components/AutomationView';
 import { ChannelBrainView } from './components/ChannelBrainView';
 import { ChannelsView } from './components/ChannelsView';
 import { ContentStudioView } from './components/ContentStudioView';
+import { AnalyticsView } from './components/AnalyticsView';
+import { IntegrationsCenterView } from './components/IntegrationsCenterView';
 import { MediaStudioView } from './components/MediaStudioView';
 import { PublishingCalendarView } from './components/PublishingCalendarView';
 import { PrivacyComplianceView } from './components/PrivacyComplianceView';
@@ -54,6 +57,7 @@ const NAV_ITEMS: Array<{
   { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar },
   { id: 'automation', label: 'Automation Control', icon: Activity },
   { id: 'analytics', label: 'Analytics', phaseBadge: 'P8', icon: BarChart3 },
+  { id: 'integrations', label: 'Integrations & Credentials', phaseBadge: 'P8', icon: KeyRound },
   { id: 'skills', label: 'AI Skills Manager', icon: Cpu },
   { id: 'shield', label: 'AutoTube Shield', icon: Shield },
   { id: 'privacy', label: 'Privacy & Terms', phaseBadge: 'P7.1', icon: FileCheck2 },
@@ -428,17 +432,13 @@ export function App() {
           )}
 
           {section === 'analytics' && (
-            <PhaseModuleNotice
-              title="Analytics Intelligence Engine"
-              phase="Phase 8"
-              status="NOT STARTED"
-              summary="Official YouTube Analytics metrics and conservative Channel Brain learning loops activate in Phase 8."
-              plannedCapabilities={[
-                'Report actual API-available metrics with explicit date ranges and sources',
-                'No guaranteed views or premature strategy shifts from single outliers'
-              ]}
+            <AnalyticsView
+              channels={overview?.channels ?? []}
+              onRefreshDashboard={refreshDashboardData}
             />
           )}
+
+          {section === 'integrations' && <IntegrationsCenterView />}
 
           {section === 'skills' && (
             <SkillsManagerView channels={overview?.channels ?? []} />

@@ -1,6 +1,11 @@
 import type {
   AiProviderStatus,
   AiUsageRecord,
+  AnalyticsDashboardSummary,
+  AnalyticsInsightRecord,
+  AnalyticsReportRecord,
+  AnalyticsSyncJobRecord,
+  AnalyticsSyncRequest,
   AutopilotPolicy,
   ChannelConfigInput,
   ChannelMemoryRecord,
@@ -9,11 +14,15 @@ import type {
   ConsentAcceptanceInput,
   ContentCandidateRecord,
   ContentCandidateStatus,
+  CredentialHistoryRecord,
   DashboardOverviewResponse,
   DataDeletionCategory,
   DataDeletionResult,
+  FeatureDependencyDefinition,
   GenerationHistoryRecord,
   HealthStatusResponse,
+  InfrastructureSecretStatus,
+  IntegrationCatalogueEntry,
   MediaAssetRecord,
   MediaAssetType,
   MediaGenerationHistoryRecord,
@@ -23,12 +32,16 @@ import type {
   MemoryCategory,
   MemoryConfirmationStatus,
   PrivacyInventorySummary,
+  ProviderSelectionPolicyInput,
+  ProviderSelectionPolicyRecord,
+  ProviderSwitchEventRecord,
   RenderFormat,
   RenderJobRecord,
   RenderProfileName,
   RenderProfileSpec,
   RenderTransition,
   ResearchSessionRecord,
+  RetentionPoint,
   SceneMotion,
   ScriptSection,
   ScriptVersionRecord,
@@ -37,6 +50,8 @@ import type {
   SkillExecutionRecord,
   SkillRecord,
   StorageUsageSummary,
+  StoreCredentialInput,
+  StoredCredentialSummary,
   StoryboardRecord,
   SubtitleFormat,
   SubtitleStylePreset,
@@ -182,6 +197,14 @@ export async function openExternalOAuthUrl(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function openOfficialProviderUrl(url: string): Promise<void> {
+  if (window.autotubeDesktop?.openExternalPolicyUrl) {
+    await window.autotubeDesktop.openExternalPolicyUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 export const apiClient = {
   async getHealth(): Promise<HealthStatusResponse> {
     if (window.autotubeDesktop) {
@@ -276,14 +299,20 @@ export const apiClient = {
   getYoutubeOAuthConfigStatus: () =>
     request<YoutubeOAuthConfigStatus>('GET', '/api/v1/youtube/oauth/config-status'),
 
-  startYoutubeOAuth: (channelProfileId: string, forceConsent = false, includeUploadScope = false) =>
+  startYoutubeOAuth: (
+    channelProfileId: string,
+    forceConsent = false,
+    includeUploadScope = false,
+    includeAnalyticsScope = false
+  ) =>
     request<{ authorizationUrl: string; expiresAt: string; requestedScopes?: string[] }>(
       'POST',
       '/api/v1/youtube/oauth/start',
       {
         channelProfileId,
         forceConsent,
-        includeUploadScope
+        includeUploadScope,
+        includeAnalyticsScope
       }
     ),
 
@@ -981,5 +1010,183 @@ export const apiClient = {
     channelId?: string;
     confirmPhrase: string;
     reason?: string;
-  }) => request<DataDeletionResult>('POST', '/api/v1/privacy/delete', payload)
+  }) => request<DataDeletionResult>('POST', '/api/v1/privacy/delete', payload),
+
+  // Phase 8: Analytics Intelligence Engine
+  getAnalyticsOverview: (channelId: string) =>
+    request<AnalyticsDashboardSummary>('GET', `/api/v1/analytics/${encodeURIComponent(channelId)}/overview`),
+
+  syncChannelAnalytics: (channelId: string, payload?: Partial<AnalyticsSyncRequest>) =>
+    request<{ syncJob: AnalyticsSyncJobRecord; deduplicated: boolean; summary: AnalyticsDashboardSummary }>(
+      'POST',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/sync`,
+      payload ?? {}
+    ),
+
+  generateAnalyticsInsights: (channelId: string) =>
+    request<{ insights: AnalyticsInsightRecord[] }>(
+      'POST',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/insights/generate`,
+      {}
+    ),
+
+  confirmAnalyticsInsight: (channelId: string, insightId: string, confirmToChannelBrain = true) =>
+    request<{ insight: AnalyticsInsightRecord; memory: ChannelMemoryRecord | null }>(
+      'POST',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/insights/${encodeURIComponent(insightId)}/confirm`,
+      { confirmToChannelBrain }
+    ),
+
+  dismissAnalyticsInsight: (channelId: string, insightId: string) =>
+    request<{ insight: AnalyticsInsightRecord }>(
+      'POST',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/insights/${encodeURIComponent(insightId)}/dismiss`,
+      {}
+    ),
+
+  listAnalyticsReports: (channelId: string) =>
+    request<{ reports: AnalyticsReportRecord[] }>(
+      'GET',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/reports`
+    ),
+
+  getVideoRetention: (channelId: string, videoId: string) =>
+    request<{
+      youtubeVideoId: string;
+      title: string;
+      audienceWatchRatioAvg: number | null;
+      retentionCurve: RetentionPoint[];
+      verificationStatus: string;
+    }>(
+      'GET',
+      `/api/v1/analytics/${encodeURIComponent(channelId)}/videos/${encodeURIComponent(videoId)}/retention`
+    ),
+
+  // Phase 8: Integrations & Credential Center
+  getIntegrationCatalogue: () =>
+    request<{
+      catalogue: IntegrationCatalogueEntry[];
+      dependencyMap: FeatureDependencyDefinition[];
+      manifestValidation: { valid: boolean; errors: string[] };
+    }>('GET', '/api/v1/integrations/catalogue'),
+
+  getCredentialVault: () =>
+    request<{
+      credentials: StoredCredentialSummary[];
+      infrastructure: InfrastructureSecretStatus[];
+    }>('GET', '/api/v1/integrations/vault'),
+
+  getIntegrationHealth: () =>
+    request<{
+      credentials: StoredCredentialSummary[];
+      infrastructure: InfrastructureSecretStatus[];
+      dependencies: Array<{
+        featureKey: string;
+        label: string;
+        description: string;
+        status: string;
+        missingIntegrations: string[];
+        requiredStates: Array<{ integrationId: string; state: string }>;
+        optionalStates: Array<{ integrationId: string; state: string }>;
+      }>;
+    }>('GET', '/api/v1/integrations/health'),
+
+  getIntegrationHistory: () =>
+    request<{
+      credentialHistory: CredentialHistoryRecord[];
+      switchEvents: ProviderSwitchEventRecord[];
+      securityEvents: SecurityEventRecord[];
+    }>('GET', '/api/v1/integrations/history'),
+
+  getIntegrationPricing: () =>
+    request<{
+      budgetPolicyInr: number;
+      providers: Array<{
+        id: string;
+        name: string;
+        category: string;
+        pricingClassification: string;
+        lastPricingVerifiedDate: string;
+        freeQuota: string;
+        billingRequirements: string;
+        automaticOverageRisk: string;
+        accountEligibilityNote: string;
+        permittedUnderZeroCostPolicy: boolean;
+      }>;
+    }>('GET', '/api/v1/integrations/pricing'),
+
+  storeCredential: (integrationId: string, payload: StoreCredentialInput, replace = false) =>
+    request<{ credential: StoredCredentialSummary }>(
+      replace ? 'PUT' : 'POST',
+      `/api/v1/integrations/vault/${encodeURIComponent(integrationId)}`,
+      payload
+    ),
+
+  uploadCredentialFile: (
+    integrationId: string,
+    payload: {
+      filename: string;
+      format: 'google_oauth_client_json' | 'service_api_key_json';
+      contentBase64: string;
+      expectedVersionNumber?: number;
+    }
+  ) =>
+    request<{ credential: StoredCredentialSummary; rawFileRetained: boolean }>(
+      'POST',
+      `/api/v1/integrations/vault/${encodeURIComponent(integrationId)}/upload`,
+      payload
+    ),
+
+  verifyCredential: (integrationId: string) =>
+    request<{ credential: StoredCredentialSummary }>(
+      'POST',
+      `/api/v1/integrations/vault/${encodeURIComponent(integrationId)}/verify`,
+      {}
+    ),
+
+  disconnectCredential: (integrationId: string) =>
+    request<{ ok: boolean; integrationId: string }>(
+      'POST',
+      `/api/v1/integrations/vault/${encodeURIComponent(integrationId)}/disconnect`,
+      {}
+    ),
+
+  deleteCredential: (integrationId: string) =>
+    request<{ ok: boolean; integrationId: string }>(
+      'DELETE',
+      `/api/v1/integrations/vault/${encodeURIComponent(integrationId)}`
+    ),
+
+  rotateVaultKey: (payload: { newKeyHex: string; newKeyVersion: string }) =>
+    request<{ rotatedCount: number; failedIds: string[]; newKeyVersion: string }>(
+      'POST',
+      '/api/v1/integrations/vault/rotate-key',
+      payload
+    ),
+
+  listProviderSelectionPolicies: () =>
+    request<{
+      policies: ProviderSelectionPolicyRecord[];
+      switchEvents: ProviderSwitchEventRecord[];
+    }>('GET', '/api/v1/integrations/selection'),
+
+  saveProviderSelectionPolicy: (featureKey: string, payload: ProviderSelectionPolicyInput) =>
+    request<{ policy: ProviderSelectionPolicyRecord }>(
+      'PUT',
+      `/api/v1/integrations/selection/${encodeURIComponent(featureKey)}`,
+      payload
+    ),
+
+  resolveProviderSelection: (
+    featureKey: string,
+    payload?: { reason?: string; forceSkipProviderIds?: string[] }
+  ) =>
+    request<{
+      selectedProviderId: string | null;
+      previousProviderId: string | null;
+      switched: boolean;
+      blockedReason: string | null;
+      checks: Array<{ providerId: string; eligible: boolean; reason: string; pricing: string }>;
+      switchEvent: ProviderSwitchEventRecord | null;
+    }>('POST', `/api/v1/integrations/selection/${encodeURIComponent(featureKey)}/resolve`, payload ?? {})
 };

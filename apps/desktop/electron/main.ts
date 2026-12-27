@@ -148,12 +148,36 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('desktop:open-policy-url', async (_event, rawUrl: string) => {
-    const allowed = new Set(['https://www.youtube.com/t/terms', 'https://policies.google.com/privacy']);
-    const parsed = new URL(rawUrl).toString();
-    if (!allowed.has(parsed)) {
-      throw new Error('Only official YouTube Terms or Google Privacy Policy URLs may be opened');
+    const allowedHosts = new Set([
+      'console.cloud.google.com',
+      'developers.google.com',
+      'www.youtube.com',
+      'policies.google.com',
+      'aistudio.google.com',
+      'ai.google.dev',
+      'openrouter.ai',
+      'ffmpeg.org',
+      'www.w3.org',
+      'www.rssboard.org',
+      'github.com',
+      'docs.github.com',
+      'supabase.com',
+      'www.backblaze.com',
+      'secure.backblaze.com',
+      'neon.com',
+      'render.com',
+      'developers.cloudflare.com'
+    ]);
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      !allowedHosts.has(parsed.hostname.toLowerCase())
+    ) {
+      throw new Error('Only allowlisted official HTTPS provider documentation or policy URLs may be opened');
     }
-    await shell.openExternal(parsed);
+    await shell.openExternal(parsed.toString());
     return { ok: true };
   });
 

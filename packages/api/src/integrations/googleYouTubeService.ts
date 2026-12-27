@@ -1,4 +1,5 @@
 import {
+  YOUTUBE_ANALYTICS_SCOPE,
   YOUTUBE_QUOTA_COSTS,
   YOUTUBE_READONLY_SCOPE,
   YOUTUBE_UPLOAD_SCOPE,
@@ -227,7 +228,8 @@ export class GoogleYouTubeService {
     userId: string,
     channelProfileId: string,
     forceConsent = false,
-    includeUploadScope = false
+    includeUploadScope = false,
+    includeAnalyticsScope = false
   ): Promise<{ authorizationUrl: string; expiresAt: string; requestedScopes: string[] }> {
     const { clientId, redirectUri } = this.requireOAuthConfig();
     const channel = await this.repo.getChannelById(userId, channelProfileId);
@@ -235,9 +237,11 @@ export class GoogleYouTubeService {
       throw new OAuthServiceError(404, 'NOT_FOUND', 'Channel profile not found');
     }
 
-    const requestedScopes = includeUploadScope
-      ? [YOUTUBE_REQUIRED_SCOPE, YOUTUBE_UPLOAD_SCOPE]
-      : [YOUTUBE_REQUIRED_SCOPE];
+    const requestedScopes = [
+      YOUTUBE_REQUIRED_SCOPE,
+      ...(includeUploadScope ? [YOUTUBE_UPLOAD_SCOPE] : []),
+      ...(includeAnalyticsScope ? [YOUTUBE_ANALYTICS_SCOPE] : [])
+    ];
     const rawState = generateOpaqueToken();
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     await this.repo.createOAuthState({

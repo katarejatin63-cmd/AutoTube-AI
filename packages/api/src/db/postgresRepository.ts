@@ -12,8 +12,16 @@ import {
   redactString,
   type AiProviderStateRecord,
   type AiUsageRecord,
+  type AnalyticsDataFreshness,
+  type AnalyticsInsightRecord,
+  type AnalyticsMetricHistoryRecord,
+  type AnalyticsReportRecord,
+  type AnalyticsSyncJobRecord,
+  type AnalyticsSyncState,
+  type AnalyticsVerificationStatus,
   type AudioNormalizationMetadata,
   type AutopilotPolicy,
+  type ChannelAnalyticsSnapshotRecord,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
@@ -26,10 +34,15 @@ import {
   type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
+  type CredentialHistoryRecord,
   type DashboardOverviewResponse,
   type DataDeletionCategory,
   type FfprobeQaReport,
   type GenerationHistoryRecord,
+  type IntegrationCategory,
+  type IntegrationConnectionState,
+  type IntegrationPricingClassification,
+  type IntegrationSecretKind,
   type MediaAssetOrigin,
   type MediaAssetRecord,
   type MediaAssetType,
@@ -42,6 +55,9 @@ import {
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type PrivacyInventorySummary,
+  type ProviderSelectionPolicyInput,
+  type ProviderSelectionPolicyRecord,
+  type ProviderSwitchEventRecord,
   type PublicationScheduleState,
   type RefreshTokenStatus,
   type RenderFormat,
@@ -53,6 +69,7 @@ import {
   type ResearchSessionRecord,
   type ResearchSourceRecord,
   type ResearchSourceType,
+  type RetentionPoint,
   type ScriptSection,
   type ScriptVersionRecord,
   type SecurityEventRecord,
@@ -66,6 +83,7 @@ import {
   type SkillRecord,
   type SkillSecurityStatus,
   type StorageAssetCategory,
+  type StoredCredentialSummary,
   type StoryboardRecord,
   type StoryboardScene,
   type SubtitleFormat,
@@ -77,6 +95,7 @@ import {
   type UploadJobState,
   type UserConsentRecord,
   type UserSummary,
+  type VideoAnalyticsRecord,
   type VideoFormat,
   type VideoProjectRecord,
   type WorkerHeartbeatInput,
@@ -125,6 +144,18 @@ import {
   parseJsonColumn,
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
+import {
+  mapAnalyticsInsightRow,
+  mapAnalyticsMetricHistoryRow,
+  mapAnalyticsReportRow,
+  mapAnalyticsSyncJobRow,
+  mapChannelAnalyticsSnapshotRow,
+  mapCredentialHistoryRow,
+  mapProviderSelectionPolicyRow,
+  mapProviderSwitchEventRow,
+  mapStoredCredentialSummaryRow,
+  mapVideoAnalyticsRow
+} from './phase8Mappers.js';
 import type {
   BootstrapResult,
   ChannelOAuthSecretRow,
@@ -3987,6 +4018,10 @@ export class PostgresRepository implements StorageRepository {
       q(
         `SELECT COUNT(*)::text AS c FROM analytics a JOIN youtube_channels yc ON a.channel_id = yc.id WHERE yc.user_id = $1`,
         [userId]
+      ).then(async (legacyCount) =>
+        legacyCount +
+        (await q(`SELECT COUNT(*)::text AS c FROM channel_analytics_snapshots WHERE user_id = $1`, [userId])) +
+        (await q(`SELECT COUNT(*)::text AS c FROM video_analytics WHERE user_id = $1`, [userId]))
       ),
       q(
         `SELECT COUNT(*)::text AS c FROM channel_memory cm JOIN youtube_channels yc ON cm.channel_id = yc.id WHERE yc.user_id = $1`,
@@ -4101,7 +4136,32 @@ export class PostgresRepository implements StorageRepository {
               `DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = $1)`,
               [userId]
             );
-        counts.analyticsDeleted = res.rowCount ?? 0;
+        const sn = channelFilter
+          ? await client.query(`DELETE FROM channel_analytics_snapshots WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM channel_analytics_snapshots WHERE user_id = $1`, [userId]);
+        const va = channelFilter
+          ? await client.query(`DELETE FROM video_analytics WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM video_analytics WHERE user_id = $1`, [userId]);
+        const mh = channelFilter
+          ? await client.query(`DELETE FROM analytics_metric_history WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM analytics_metric_history WHERE user_id = $1`, [userId]);
+        const ins = channelFilter
+          ? await client.query(`DELETE FROM analytics_insights WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM analytics_insights WHERE user_id = $1`, [userId]);
+        const rep = channelFilter
+          ? await client.query(`DELETE FROM analytics_reports WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM analytics_reports WHERE user_id = $1`, [userId]);
+        const sj = channelFilter
+          ? await client.query(`DELETE FROM analytics_sync_jobs WHERE user_id = $1 AND channel_id = $2`, [userId, channelFilter])
+          : await client.query(`DELETE FROM analytics_sync_jobs WHERE user_id = $1`, [userId]);
+        counts.analyticsDeleted =
+          (res.rowCount ?? 0) +
+          (sn.rowCount ?? 0) +
+          (va.rowCount ?? 0) +
+          (mh.rowCount ?? 0) +
+          (ins.rowCount ?? 0) +
+          (rep.rowCount ?? 0) +
+          (sj.rowCount ?? 0);
       }
 
       if (cats.has('channel_memory')) {
@@ -4221,5 +4281,622 @@ export class PostgresRepository implements StorageRepository {
       deletedObjectKeys: Array.from(deletedObjectKeys),
       preservedAuditEventsCount: Number(auditRes.rows[0]?.c ?? 0)
     };
+  }
+
+  // Phase 8: Analytics Intelligence Engine
+  async createOrGetAnalyticsSyncJob(
+    input: Parameters<StorageRepository['createOrGetAnalyticsSyncJob']>[0]
+  ): Promise<{ job: AnalyticsSyncJobRecord; created: boolean }> {
+    const existing = await this.pool.query(`SELECT * FROM analytics_sync_jobs WHERE idempotency_key = $1`, [
+      input.idempotencyKey
+    ]);
+    if (existing.rows[0]) return { job: mapAnalyticsSyncJobRow(existing.rows[0]), created: false };
+    const id = crypto.randomUUID();
+    const res = await this.pool.query(
+      `INSERT INTO analytics_sync_jobs (
+        id, user_id, channel_id, idempotency_key, sync_mode, state, start_date, end_date,
+        source_api, metrics_requested_json, started_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) RETURNING *`,
+      [
+        id,
+        input.userId,
+        input.channelId,
+        input.idempotencyKey,
+        input.syncMode,
+        input.state,
+        input.startDate,
+        input.endDate,
+        input.sourceApi,
+        JSON.stringify(input.metricsRequested),
+        input.state === 'SYNCING' ? new Date().toISOString() : null
+      ]
+    );
+    return { job: mapAnalyticsSyncJobRow(res.rows[0]!), created: true };
+  }
+
+  async finishAnalyticsSyncJob(
+    jobId: string,
+    input: Parameters<StorageRepository['finishAnalyticsSyncJob']>[1]
+  ): Promise<AnalyticsSyncJobRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE analytics_sync_jobs SET
+         state = $1, rows_synced = $2, quota_units_used = $3, error_code = $4, error_message = $5,
+         retry_count = retry_count + $6, finished_at = NOW(), updated_at = NOW()
+       WHERE id = $7 RETURNING *`,
+      [
+        input.state,
+        input.rowsSynced,
+        input.quotaUnitsUsed,
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        input.incrementRetry ? 1 : 0,
+        jobId
+      ]
+    );
+    return res.rows[0] ? mapAnalyticsSyncJobRow(res.rows[0]) : null;
+  }
+
+  async listAnalyticsSyncJobs(userId: string, channelId: string, limit = 25): Promise<AnalyticsSyncJobRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM analytics_sync_jobs WHERE user_id = $1 AND channel_id = $2 ORDER BY created_at DESC LIMIT $3`,
+      [userId, channelId, limit]
+    );
+    return res.rows.map(mapAnalyticsSyncJobRow);
+  }
+
+  async upsertChannelAnalyticsSnapshot(
+    input: Parameters<StorageRepository['upsertChannelAnalyticsSnapshot']>[0]
+  ): Promise<ChannelAnalyticsSnapshotRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO channel_analytics_snapshots (
+        id, user_id, channel_id, period_start, period_end, source_api, views, estimated_minutes_watched,
+        average_view_duration_sec, subscribers_gained, subscribers_lost, likes, comments, shares,
+        impressions, impression_ctr, verification_status, data_freshness, raw_metadata_json
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)
+      ON CONFLICT (channel_id, period_start, period_end, source_api) DO UPDATE SET
+        views = EXCLUDED.views,
+        estimated_minutes_watched = EXCLUDED.estimated_minutes_watched,
+        average_view_duration_sec = EXCLUDED.average_view_duration_sec,
+        subscribers_gained = EXCLUDED.subscribers_gained,
+        subscribers_lost = EXCLUDED.subscribers_lost,
+        likes = EXCLUDED.likes,
+        comments = EXCLUDED.comments,
+        shares = EXCLUDED.shares,
+        impressions = EXCLUDED.impressions,
+        impression_ctr = EXCLUDED.impression_ctr,
+        verification_status = EXCLUDED.verification_status,
+        data_freshness = EXCLUDED.data_freshness,
+        raw_metadata_json = EXCLUDED.raw_metadata_json,
+        retrieved_at = NOW()
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.periodStart,
+        input.periodEnd,
+        input.sourceApi,
+        input.views,
+        input.estimatedMinutesWatched,
+        input.averageViewDurationSec,
+        input.subscribersGained,
+        input.subscribersLost,
+        input.likes,
+        input.comments,
+        input.shares,
+        input.impressions,
+        input.impressionCtr,
+        input.verificationStatus,
+        input.dataFreshness,
+        JSON.stringify(redactSensitiveData(input.rawMetadata ?? {}))
+      ]
+    );
+    return mapChannelAnalyticsSnapshotRow(res.rows[0]!);
+  }
+
+  async listChannelAnalyticsSnapshots(userId: string, channelId: string, limit = 30): Promise<ChannelAnalyticsSnapshotRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM channel_analytics_snapshots WHERE user_id = $1 AND channel_id = $2 ORDER BY period_end DESC, retrieved_at DESC LIMIT $3`,
+      [userId, channelId, limit]
+    );
+    return res.rows.map(mapChannelAnalyticsSnapshotRow);
+  }
+
+  async upsertVideoAnalytics(
+    input: Parameters<StorageRepository['upsertVideoAnalytics']>[0]
+  ): Promise<VideoAnalyticsRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO video_analytics (
+        id, user_id, channel_id, youtube_video_id, title, published_at, period_start, period_end,
+        source_api, views, estimated_minutes_watched, average_view_duration_sec, audience_watch_ratio_avg,
+        impressions, impression_ctr, subscribers_gained, likes, comments, shares, topic_tag, language,
+        format, verification_status, data_freshness, retention_curve_json
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb)
+      ON CONFLICT (channel_id, youtube_video_id, period_start, period_end, source_api) DO UPDATE SET
+        title = EXCLUDED.title,
+        published_at = COALESCE(EXCLUDED.published_at, video_analytics.published_at),
+        views = EXCLUDED.views,
+        estimated_minutes_watched = EXCLUDED.estimated_minutes_watched,
+        average_view_duration_sec = EXCLUDED.average_view_duration_sec,
+        audience_watch_ratio_avg = COALESCE(EXCLUDED.audience_watch_ratio_avg, video_analytics.audience_watch_ratio_avg),
+        impressions = EXCLUDED.impressions,
+        impression_ctr = EXCLUDED.impression_ctr,
+        subscribers_gained = EXCLUDED.subscribers_gained,
+        likes = EXCLUDED.likes,
+        comments = EXCLUDED.comments,
+        shares = EXCLUDED.shares,
+        topic_tag = COALESCE(EXCLUDED.topic_tag, video_analytics.topic_tag),
+        language = COALESCE(EXCLUDED.language, video_analytics.language),
+        format = COALESCE(EXCLUDED.format, video_analytics.format),
+        verification_status = EXCLUDED.verification_status,
+        data_freshness = EXCLUDED.data_freshness,
+        retention_curve_json = CASE WHEN jsonb_array_length(EXCLUDED.retention_curve_json) > 0 THEN EXCLUDED.retention_curve_json ELSE video_analytics.retention_curve_json END,
+        retrieved_at = NOW()
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.youtubeVideoId,
+        input.title,
+        input.publishedAt,
+        input.periodStart,
+        input.periodEnd,
+        input.sourceApi,
+        input.views,
+        input.estimatedMinutesWatched,
+        input.averageViewDurationSec,
+        input.audienceWatchRatioAvg,
+        input.impressions,
+        input.impressionCtr,
+        input.subscribersGained,
+        input.likes,
+        input.comments,
+        input.shares,
+        input.topicTag,
+        input.language,
+        input.format,
+        input.verificationStatus,
+        input.dataFreshness,
+        JSON.stringify(input.retentionCurve)
+      ]
+    );
+    return mapVideoAnalyticsRow(res.rows[0]!);
+  }
+
+  async listVideoAnalytics(userId: string, channelId: string): Promise<VideoAnalyticsRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM video_analytics WHERE user_id = $1 AND channel_id = $2 ORDER BY COALESCE(views, -1) DESC, retrieved_at DESC`,
+      [userId, channelId]
+    );
+    return res.rows.map(mapVideoAnalyticsRow);
+  }
+
+  async upsertAnalyticsMetricHistory(
+    input: Parameters<StorageRepository['upsertAnalyticsMetricHistory']>[0]
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO analytics_metric_history (
+        id, user_id, channel_id, youtube_video_id, metric_name, metric_value,
+        reporting_period_start, reporting_period_end, source_api, verification_status, data_freshness
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      ON CONFLICT (channel_id, youtube_video_id, metric_name, reporting_period_start, reporting_period_end, source_api) DO UPDATE SET
+        metric_value = EXCLUDED.metric_value,
+        verification_status = EXCLUDED.verification_status,
+        data_freshness = EXCLUDED.data_freshness,
+        retrieved_at = NOW()`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.youtubeVideoId ?? '',
+        input.metricName,
+        input.metricValue,
+        input.reportingPeriodStart,
+        input.reportingPeriodEnd,
+        input.sourceApi,
+        input.verificationStatus,
+        input.dataFreshness
+      ]
+    );
+  }
+
+  async listAnalyticsMetricHistory(userId: string, channelId: string, limit = 120): Promise<AnalyticsMetricHistoryRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM analytics_metric_history WHERE user_id = $1 AND channel_id = $2 ORDER BY reporting_period_end DESC, metric_name ASC LIMIT $3`,
+      [userId, channelId, limit]
+    );
+    return res.rows.map(mapAnalyticsMetricHistoryRow);
+  }
+
+  async createAnalyticsInsight(
+    input: Parameters<StorageRepository['createAnalyticsInsight']>[0]
+  ): Promise<AnalyticsInsightRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO analytics_insights (
+        id, user_id, channel_id, insight_type, title, summary, evidence_json, sample_size,
+        confidence_label, is_deterministic, suggested_topic, correlation_warning
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12) RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.insightType,
+        input.title,
+        input.summary,
+        JSON.stringify(redactSensitiveData(input.evidence)),
+        input.sampleSize,
+        input.confidenceLabel,
+        input.isDeterministic,
+        input.suggestedTopic,
+        input.correlationWarning
+      ]
+    );
+    return mapAnalyticsInsightRow(res.rows[0]!);
+  }
+
+  async listAnalyticsInsights(userId: string, channelId: string): Promise<AnalyticsInsightRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM analytics_insights WHERE user_id = $1 AND channel_id = $2 ORDER BY created_at DESC`,
+      [userId, channelId]
+    );
+    return res.rows.map(mapAnalyticsInsightRow);
+  }
+
+  async updateAnalyticsInsightStatus(
+    userId: string,
+    channelId: string,
+    insightId: string,
+    status: 'confirmed' | 'dismissed'
+  ): Promise<AnalyticsInsightRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE analytics_insights SET status = $1, confirmed_by_owner = $2, updated_at = NOW()
+       WHERE id = $3 AND user_id = $4 AND channel_id = $5 RETURNING *`,
+      [status, status === 'confirmed', insightId, userId, channelId]
+    );
+    return res.rows[0] ? mapAnalyticsInsightRow(res.rows[0]) : null;
+  }
+
+  async createAnalyticsReport(
+    input: Parameters<StorageRepository['createAnalyticsReport']>[0]
+  ): Promise<AnalyticsReportRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO analytics_reports (
+        id, user_id, channel_id, report_type, period_start, period_end, summary_json, is_deterministic, source_note
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.channelId,
+        input.reportType,
+        input.periodStart,
+        input.periodEnd,
+        JSON.stringify(redactSensitiveData(input.summary)),
+        input.isDeterministic,
+        input.sourceNote
+      ]
+    );
+    return mapAnalyticsReportRow(res.rows[0]!);
+  }
+
+  async listAnalyticsReports(userId: string, channelId: string, limit = 20): Promise<AnalyticsReportRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM analytics_reports WHERE user_id = $1 AND channel_id = $2 ORDER BY created_at DESC LIMIT $3`,
+      [userId, channelId, limit]
+    );
+    return res.rows.map(mapAnalyticsReportRow);
+  }
+
+  // Phase 8: Credential Vault, Health & Provider Selection
+  async listIntegrationCredentials(userId: string): Promise<StoredCredentialSummary[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM integration_credentials WHERE user_id = $1 ORDER BY integration_id ASC`,
+      [userId]
+    );
+    return res.rows.map(mapStoredCredentialSummaryRow);
+  }
+
+  async getIntegrationCredentialSummary(userId: string, integrationId: string): Promise<StoredCredentialSummary | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM integration_credentials WHERE user_id = $1 AND integration_id = $2`,
+      [userId, integrationId]
+    );
+    return res.rows[0] ? mapStoredCredentialSummaryRow(res.rows[0]) : null;
+  }
+
+  async getIntegrationCredentialWithSecret(
+    userId: string,
+    integrationId: string
+  ): Promise<{ summary: StoredCredentialSummary; encryptedPayload: string } | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM integration_credentials WHERE user_id = $1 AND integration_id = $2`,
+      [userId, integrationId]
+    );
+    if (!res.rows[0]) return null;
+    return {
+      summary: mapStoredCredentialSummaryRow(res.rows[0]),
+      encryptedPayload: String(res.rows[0].encrypted_payload)
+    };
+  }
+
+  async upsertIntegrationCredential(
+    input: Parameters<StorageRepository['upsertIntegrationCredential']>[0]
+  ): Promise<{ status: 'saved'; credential: StoredCredentialSummary } | { status: 'version_conflict'; currentVersion: number }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existing = await client.query(
+        `SELECT * FROM integration_credentials WHERE user_id = $1 AND integration_id = $2 FOR UPDATE`,
+        [input.userId, input.integrationId]
+      );
+      let row: Record<string, unknown>;
+      if (existing.rows[0]) {
+        const currentVersion = Number(existing.rows[0].version_number ?? 1);
+        if (input.expectedVersionNumber !== undefined && input.expectedVersionNumber !== currentVersion) {
+          await client.query('ROLLBACK');
+          return { status: 'version_conflict', currentVersion };
+        }
+        const upd = await client.query(
+          `UPDATE integration_credentials SET
+             category = $1, provider_name = $2, secret_kind = $3, masked_identifier = $4, last_four = $5,
+             encrypted_payload = $6, key_version = $7, version_number = $8, expires_at = $9,
+             rotation_reminder_at = $10, health_state = $11, pricing_classification = $12,
+             owner_authorized = $13, updated_at = NOW()
+           WHERE user_id = $14 AND integration_id = $15 RETURNING *`,
+          [
+            input.category,
+            input.providerName,
+            input.secretKind,
+            input.maskedIdentifier,
+            input.lastFour,
+            input.encryptedPayload,
+            input.keyVersion,
+            currentVersion + 1,
+            input.expiresAt,
+            input.rotationReminderAt,
+            input.healthState,
+            input.pricingClassification,
+            input.ownerAuthorized,
+            input.userId,
+            input.integrationId
+          ]
+        );
+        row = upd.rows[0]!;
+      } else {
+        const ins = await client.query(
+          `INSERT INTO integration_credentials (
+            id, user_id, integration_id, category, provider_name, secret_kind, masked_identifier, last_four,
+            encrypted_payload, key_version, version_number, expires_at, rotation_reminder_at, health_state,
+            pricing_classification, owner_authorized
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1,$11,$12,$13,$14,$15) RETURNING *`,
+          [
+            crypto.randomUUID(),
+            input.userId,
+            input.integrationId,
+            input.category,
+            input.providerName,
+            input.secretKind,
+            input.maskedIdentifier,
+            input.lastFour,
+            input.encryptedPayload,
+            input.keyVersion,
+            input.expiresAt,
+            input.rotationReminderAt,
+            input.healthState,
+            input.pricingClassification,
+            input.ownerAuthorized
+          ]
+        );
+        row = ins.rows[0]!;
+      }
+      await client.query(
+        `INSERT INTO integration_credential_history (
+          id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          crypto.randomUUID(),
+          input.userId,
+          input.integrationId,
+          input.action,
+          input.actor,
+          input.keyVersion,
+          input.maskedIdentifier,
+          input.healthState,
+          input.note ? redactString(input.note) : null
+        ]
+      );
+      await client.query('COMMIT');
+      return { status: 'saved', credential: mapStoredCredentialSummaryRow(row) };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateIntegrationCredentialHealth(
+    input: Parameters<StorageRepository['updateIntegrationCredentialHealth']>[0]
+  ): Promise<StoredCredentialSummary | null> {
+    const existing = await this.getIntegrationCredentialSummary(input.userId, input.integrationId);
+    if (!existing) return null;
+    const res = await this.pool.query(
+      `UPDATE integration_credentials SET
+         health_state = $1,
+         quota_state = COALESCE($2, quota_state),
+         last_error_category = $3,
+         last_error_message = $4,
+         last_verified_at = CASE WHEN $5::boolean THEN NOW() ELSE last_verified_at END,
+         last_successful_op_at = CASE WHEN $6::boolean THEN NOW() ELSE last_successful_op_at END,
+         last_failure_at = CASE WHEN $7::boolean THEN NOW() ELSE last_failure_at END,
+         updated_at = NOW()
+       WHERE user_id = $8 AND integration_id = $9 RETURNING *`,
+      [
+        input.healthState,
+        input.quotaState ?? null,
+        input.errorCategory !== undefined ? input.errorCategory : existing.lastErrorCategory,
+        input.errorMessage !== undefined ? (input.errorMessage ? redactString(input.errorMessage) : null) : existing.lastErrorMessage,
+        Boolean(input.markVerified),
+        Boolean(input.markSuccessOp),
+        Boolean(input.markFailure),
+        input.userId,
+        input.integrationId
+      ]
+    );
+    await this.pool.query(
+      `INSERT INTO integration_health_snapshots (id, user_id, integration_id, health_state, latency_ms, error_category, quota_state)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.integrationId,
+        input.healthState,
+        input.latencyMs ?? null,
+        input.errorCategory ?? null,
+        input.quotaState ?? existing.quotaState
+      ]
+    );
+    await this.pool.query(
+      `INSERT INTO integration_credential_history (id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.integrationId,
+        input.markFailure ? 'verification_failed' : 'verified',
+        input.actor,
+        existing.keyVersion,
+        existing.maskedIdentifier,
+        input.healthState,
+        input.note ? redactString(input.note) : null
+      ]
+    );
+    return res.rows[0] ? mapStoredCredentialSummaryRow(res.rows[0]) : null;
+  }
+
+  async deleteIntegrationCredential(
+    userId: string,
+    integrationId: string,
+    actor: string,
+    action: 'deleted' | 'disconnected' = 'deleted'
+  ): Promise<boolean> {
+    const existing = await this.getIntegrationCredentialSummary(userId, integrationId);
+    if (!existing) return false;
+    const res = await this.pool.query(
+      `DELETE FROM integration_credentials WHERE user_id = $1 AND integration_id = $2`,
+      [userId, integrationId]
+    );
+    if ((res.rowCount ?? 0) === 0) return false;
+    await this.pool.query(
+      `INSERT INTO integration_credential_history (id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'NOT_CONFIGURED',$8)`,
+      [
+        crypto.randomUUID(),
+        userId,
+        integrationId,
+        action,
+        actor,
+        existing.keyVersion,
+        existing.maskedIdentifier,
+        action === 'disconnected' ? 'Integration disconnected and encrypted secret removed' : 'Encrypted secret permanently deleted'
+      ]
+    );
+    return true;
+  }
+
+  async listCredentialHistory(userId: string, limit = 100): Promise<CredentialHistoryRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM integration_credential_history WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit]
+    );
+    return res.rows.map(mapCredentialHistoryRow);
+  }
+
+  async getProviderSelectionPolicy(userId: string, featureKey: string): Promise<ProviderSelectionPolicyRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM provider_selection_policies WHERE user_id = $1 AND feature_key = $2`,
+      [userId, featureKey]
+    );
+    return res.rows[0] ? mapProviderSelectionPolicyRow(res.rows[0]) : null;
+  }
+
+  async listProviderSelectionPolicies(userId: string): Promise<ProviderSelectionPolicyRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM provider_selection_policies WHERE user_id = $1 ORDER BY feature_key ASC`,
+      [userId]
+    );
+    return res.rows.map(mapProviderSelectionPolicyRow);
+  }
+
+  async upsertProviderSelectionPolicy(
+    userId: string,
+    featureKey: string,
+    input: ProviderSelectionPolicyInput & { activeProviderId?: string | null }
+  ): Promise<ProviderSelectionPolicyRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO provider_selection_policies (
+        id, user_id, feature_key, primary_provider_id, backup_providers_json, allowed_providers_json,
+        priority_order_json, automatic_failover, max_retries, quota_limit, privacy_requirement,
+        active_provider_id
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12)
+      ON CONFLICT (user_id, feature_key) DO UPDATE SET
+        primary_provider_id = EXCLUDED.primary_provider_id,
+        backup_providers_json = EXCLUDED.backup_providers_json,
+        allowed_providers_json = EXCLUDED.allowed_providers_json,
+        priority_order_json = EXCLUDED.priority_order_json,
+        automatic_failover = EXCLUDED.automatic_failover,
+        max_retries = EXCLUDED.max_retries,
+        quota_limit = EXCLUDED.quota_limit,
+        privacy_requirement = EXCLUDED.privacy_requirement,
+        active_provider_id = COALESCE(EXCLUDED.active_provider_id, provider_selection_policies.active_provider_id),
+        updated_at = NOW()
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        userId,
+        featureKey,
+        input.primaryProviderId,
+        JSON.stringify(input.backupProviders),
+        JSON.stringify(input.allowedProviders),
+        JSON.stringify(input.priorityOrder),
+        input.automaticFailover,
+        input.maxRetries,
+        input.quotaLimit ?? null,
+        input.privacyRequirement,
+        input.activeProviderId !== undefined ? input.activeProviderId : input.primaryProviderId
+      ]
+    );
+    return mapProviderSelectionPolicyRow(res.rows[0]!);
+  }
+
+  async recordProviderSwitchEvent(
+    input: Parameters<StorageRepository['recordProviderSwitchEvent']>[0]
+  ): Promise<ProviderSwitchEventRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO provider_switch_events (
+        id, user_id, feature_key, previous_provider_id, new_provider_id, reason,
+        cost_classification, authorization_decision, result
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.userId,
+        input.featureKey,
+        input.previousProviderId,
+        input.newProviderId,
+        redactString(input.reason),
+        input.costClassification,
+        input.authorizationDecision,
+        input.result
+      ]
+    );
+    return mapProviderSwitchEventRow(res.rows[0]!);
+  }
+
+  async listProviderSwitchEvents(userId: string, limit = 100): Promise<ProviderSwitchEventRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM provider_switch_events WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit]
+    );
+    return res.rows.map(mapProviderSwitchEventRow);
   }
 }

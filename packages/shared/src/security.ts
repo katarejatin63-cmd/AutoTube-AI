@@ -22,6 +22,9 @@ const TOKEN_VALUE_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string
   { pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, replacement: '[REDACTED_GITHUB_TOKEN]' },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, replacement: '[REDACTED_GITHUB_PAT]' },
   { pattern: /\b(?:gsk|sk)-[A-Za-z0-9\-_]{16,}\b/g, replacement: '[REDACTED_API_KEY]' },
+  { pattern: /\bsb_(?:secret|publishable)_[A-Za-z0-9\-_]{16,}\b/g, replacement: '[REDACTED_SUPABASE_KEY]' },
+  { pattern: /\bsbp_[A-Za-z0-9]{20,}\b/g, replacement: '[REDACTED_SUPABASE_PAT]' },
+  { pattern: /\bK00[0-9A-Za-z+/=]{20,}\b/g, replacement: '[REDACTED_B2_APP_KEY]' },
   {
     pattern: /(postgres(?:ql)?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
     replacement: '$1[REDACTED]:[REDACTED]@'

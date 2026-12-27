@@ -11,8 +11,16 @@ import {
   redactString,
   type AiProviderStateRecord,
   type AiUsageRecord,
+  type AnalyticsDataFreshness,
+  type AnalyticsInsightRecord,
+  type AnalyticsMetricHistoryRecord,
+  type AnalyticsReportRecord,
+  type AnalyticsSyncJobRecord,
+  type AnalyticsSyncState,
+  type AnalyticsVerificationStatus,
   type AudioNormalizationMetadata,
   type AutopilotPolicy,
+  type ChannelAnalyticsSnapshotRecord,
   type ChannelConfigInput,
   type ChannelConfigUpdate,
   type ChannelMemoryRecord,
@@ -25,10 +33,15 @@ import {
   type ContentCandidateStatus,
   type CreateChannelMemorySchema,
   type CreateTaskInput,
+  type CredentialHistoryRecord,
   type DashboardOverviewResponse,
   type DataDeletionCategory,
   type FfprobeQaReport,
   type GenerationHistoryRecord,
+  type IntegrationCategory,
+  type IntegrationConnectionState,
+  type IntegrationPricingClassification,
+  type IntegrationSecretKind,
   type MediaAssetOrigin,
   type MediaAssetRecord,
   type MediaAssetType,
@@ -41,6 +54,9 @@ import {
   type MemoryCategory,
   type MemoryConfirmationStatus,
   type PrivacyInventorySummary,
+  type ProviderSelectionPolicyInput,
+  type ProviderSelectionPolicyRecord,
+  type ProviderSwitchEventRecord,
   type PublicationScheduleState,
   type RefreshTokenStatus,
   type RenderFormat,
@@ -52,6 +68,7 @@ import {
   type ResearchSessionRecord,
   type ResearchSourceRecord,
   type ResearchSourceType,
+  type RetentionPoint,
   type ScriptSection,
   type ScriptVersionRecord,
   type SecurityEventRecord,
@@ -65,6 +82,7 @@ import {
   type SkillRecord,
   type SkillSecurityStatus,
   type StorageAssetCategory,
+  type StoredCredentialSummary,
   type StoryboardRecord,
   type StoryboardScene,
   type SubtitleFormat,
@@ -76,6 +94,7 @@ import {
   type UploadJobState,
   type UserConsentRecord,
   type UserSummary,
+  type VideoAnalyticsRecord,
   type VideoFormat,
   type VideoProjectRecord,
   type WorkerHeartbeatInput,
@@ -124,6 +143,19 @@ import {
   parseJsonColumn,
   PHASE1_MODULE_STATUSES
 } from './mappers.js';
+import {
+  mapAnalyticsInsightRow,
+  mapAnalyticsMetricHistoryRow,
+  mapAnalyticsReportRow,
+  mapAnalyticsSyncJobRow,
+  mapChannelAnalyticsSnapshotRow,
+  mapCredentialHistoryRow,
+  mapProviderSelectionPolicyRow,
+  mapProviderSwitchEventRow,
+  mapStoredCredentialSummaryRow,
+  mapVideoAnalyticsRow
+} from './phase8Mappers.js';
+import { SQLITE_PHASE8_SCHEMA_SQL } from './sqlitePhase8Schema.js';
 import type {
   BootstrapResult,
   ChannelOAuthSecretRow,
@@ -828,6 +860,7 @@ export class SqliteDevRepository implements StorageRepository {
     }
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(SQLITE_SCHEMA_SQL);
+    this.db.exec(SQLITE_PHASE8_SCHEMA_SQL);
     // Ensure older local dev SQLite files receive Phase 1.1 lease columns idempotently
     const cols = this.db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
     const existingNames = new Set(cols.map((c) => c.name));
@@ -4826,10 +4859,13 @@ export class SqliteDevRepository implements StorageRepository {
         `SELECT COUNT(*) AS c FROM youtube_channels WHERE user_id = ? AND connection_status = 'CONNECTED'`,
         userId
       ),
-      analyticsCount: qCount(
-        `SELECT COUNT(*) AS c FROM analytics a JOIN youtube_channels yc ON a.channel_id = yc.id WHERE yc.user_id = ?`,
-        userId
-      ),
+      analyticsCount:
+        qCount(
+          `SELECT COUNT(*) AS c FROM analytics a JOIN youtube_channels yc ON a.channel_id = yc.id WHERE yc.user_id = ?`,
+          userId
+        ) +
+        qCount(`SELECT COUNT(*) AS c FROM channel_analytics_snapshots WHERE user_id = ?`, userId) +
+        qCount(`SELECT COUNT(*) AS c FROM video_analytics WHERE user_id = ?`, userId),
       channelMemoryCount: qCount(
         `SELECT COUNT(*) AS c FROM channel_memory cm JOIN youtube_channels yc ON cm.channel_id = yc.id WHERE yc.user_id = ?`,
         userId
@@ -4926,7 +4962,32 @@ export class SqliteDevRepository implements StorageRepository {
           : db
               .prepare(`DELETE FROM analytics WHERE channel_id IN (SELECT id FROM youtube_channels WHERE user_id = ?)`)
               .run(userId);
-        counts.analyticsDeleted = Number(res.changes ?? 0);
+        const sn = channelFilter
+          ? db.prepare(`DELETE FROM channel_analytics_snapshots WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM channel_analytics_snapshots WHERE user_id = ?`).run(userId);
+        const va = channelFilter
+          ? db.prepare(`DELETE FROM video_analytics WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM video_analytics WHERE user_id = ?`).run(userId);
+        const mh = channelFilter
+          ? db.prepare(`DELETE FROM analytics_metric_history WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM analytics_metric_history WHERE user_id = ?`).run(userId);
+        const ins = channelFilter
+          ? db.prepare(`DELETE FROM analytics_insights WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM analytics_insights WHERE user_id = ?`).run(userId);
+        const rep = channelFilter
+          ? db.prepare(`DELETE FROM analytics_reports WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM analytics_reports WHERE user_id = ?`).run(userId);
+        const sj = channelFilter
+          ? db.prepare(`DELETE FROM analytics_sync_jobs WHERE user_id = ? AND channel_id = ?`).run(userId, channelFilter)
+          : db.prepare(`DELETE FROM analytics_sync_jobs WHERE user_id = ?`).run(userId);
+        counts.analyticsDeleted =
+          Number(res.changes ?? 0) +
+          Number(sn.changes ?? 0) +
+          Number(va.changes ?? 0) +
+          Number(mh.changes ?? 0) +
+          Number(ins.changes ?? 0) +
+          Number(rep.changes ?? 0) +
+          Number(sj.changes ?? 0);
       }
 
       if (cats.has('channel_memory')) {
@@ -5036,5 +5097,669 @@ export class SqliteDevRepository implements StorageRepository {
       deletedObjectKeys: Array.from(deletedObjectKeys),
       preservedAuditEventsCount: Number(auditCountRow?.c ?? 0)
     };
+  }
+
+  // Phase 8: Analytics Intelligence Engine
+  async createOrGetAnalyticsSyncJob(
+    input: Parameters<StorageRepository['createOrGetAnalyticsSyncJob']>[0]
+  ): Promise<{ job: AnalyticsSyncJobRecord; created: boolean }> {
+    const db = this.getDb();
+    const existing = db
+      .prepare(`SELECT * FROM analytics_sync_jobs WHERE idempotency_key = ?`)
+      .get(input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (existing) return { job: mapAnalyticsSyncJobRow(existing), created: false };
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO analytics_sync_jobs (
+        id, user_id, channel_id, idempotency_key, sync_mode, state, start_date, end_date,
+        source_api, metrics_requested_json, rows_synced, quota_units_used, retry_count, max_retries,
+        started_at, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,0,0,0,3,?,?,?)`
+    ).run(
+      id,
+      input.userId,
+      input.channelId,
+      input.idempotencyKey,
+      input.syncMode,
+      input.state,
+      input.startDate,
+      input.endDate,
+      input.sourceApi,
+      JSON.stringify(input.metricsRequested),
+      input.state === 'SYNCING' ? now : null,
+      now,
+      now
+    );
+    const row = db.prepare(`SELECT * FROM analytics_sync_jobs WHERE id = ?`).get(id) as Record<string, unknown>;
+    return { job: mapAnalyticsSyncJobRow(row), created: true };
+  }
+
+  async finishAnalyticsSyncJob(
+    jobId: string,
+    input: Parameters<StorageRepository['finishAnalyticsSyncJob']>[1]
+  ): Promise<AnalyticsSyncJobRecord | null> {
+    const now = new Date().toISOString();
+    const res = this.getDb()
+      .prepare(
+        `UPDATE analytics_sync_jobs SET
+           state = ?, rows_synced = ?, quota_units_used = ?, error_code = ?, error_message = ?,
+           retry_count = retry_count + ?, finished_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        input.state,
+        input.rowsSynced,
+        input.quotaUnitsUsed,
+        input.errorCode ?? null,
+        input.errorMessage ? redactString(input.errorMessage) : null,
+        input.incrementRetry ? 1 : 0,
+        now,
+        now,
+        jobId
+      );
+    if (Number(res.changes ?? 0) === 0) return null;
+    const row = this.getDb().prepare(`SELECT * FROM analytics_sync_jobs WHERE id = ?`).get(jobId) as Record<string, unknown>;
+    return mapAnalyticsSyncJobRow(row);
+  }
+
+  async listAnalyticsSyncJobs(userId: string, channelId: string, limit = 25): Promise<AnalyticsSyncJobRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM analytics_sync_jobs WHERE user_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, channelId, limit) as Record<string, unknown>[];
+    return rows.map(mapAnalyticsSyncJobRow);
+  }
+
+  async upsertChannelAnalyticsSnapshot(
+    input: Parameters<StorageRepository['upsertChannelAnalyticsSnapshot']>[0]
+  ): Promise<ChannelAnalyticsSnapshotRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO channel_analytics_snapshots (
+          id, user_id, channel_id, period_start, period_end, source_api, views, estimated_minutes_watched,
+          average_view_duration_sec, subscribers_gained, subscribers_lost, likes, comments, shares,
+          impressions, impression_ctr, verification_status, data_freshness, raw_metadata_json, retrieved_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(channel_id, period_start, period_end, source_api) DO UPDATE SET
+          views = excluded.views,
+          estimated_minutes_watched = excluded.estimated_minutes_watched,
+          average_view_duration_sec = excluded.average_view_duration_sec,
+          subscribers_gained = excluded.subscribers_gained,
+          subscribers_lost = excluded.subscribers_lost,
+          likes = excluded.likes,
+          comments = excluded.comments,
+          shares = excluded.shares,
+          impressions = excluded.impressions,
+          impression_ctr = excluded.impression_ctr,
+          verification_status = excluded.verification_status,
+          data_freshness = excluded.data_freshness,
+          raw_metadata_json = excluded.raw_metadata_json,
+          retrieved_at = excluded.retrieved_at`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.periodStart,
+        input.periodEnd,
+        input.sourceApi,
+        input.views,
+        input.estimatedMinutesWatched,
+        input.averageViewDurationSec,
+        input.subscribersGained,
+        input.subscribersLost,
+        input.likes,
+        input.comments,
+        input.shares,
+        input.impressions,
+        input.impressionCtr,
+        input.verificationStatus,
+        input.dataFreshness,
+        JSON.stringify(redactSensitiveData(input.rawMetadata ?? {})),
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM channel_analytics_snapshots WHERE channel_id = ? AND period_start = ? AND period_end = ? AND source_api = ?`)
+      .get(input.channelId, input.periodStart, input.periodEnd, input.sourceApi) as Record<string, unknown>;
+    return mapChannelAnalyticsSnapshotRow(row);
+  }
+
+  async listChannelAnalyticsSnapshots(userId: string, channelId: string, limit = 30): Promise<ChannelAnalyticsSnapshotRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM channel_analytics_snapshots WHERE user_id = ? AND channel_id = ? ORDER BY period_end DESC, retrieved_at DESC LIMIT ?`)
+      .all(userId, channelId, limit) as Record<string, unknown>[];
+    return rows.map(mapChannelAnalyticsSnapshotRow);
+  }
+
+  async upsertVideoAnalytics(
+    input: Parameters<StorageRepository['upsertVideoAnalytics']>[0]
+  ): Promise<VideoAnalyticsRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO video_analytics (
+          id, user_id, channel_id, youtube_video_id, title, published_at, period_start, period_end,
+          source_api, views, estimated_minutes_watched, average_view_duration_sec, audience_watch_ratio_avg,
+          impressions, impression_ctr, subscribers_gained, likes, comments, shares, topic_tag, language,
+          format, verification_status, data_freshness, retention_curve_json, retrieved_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(channel_id, youtube_video_id, period_start, period_end, source_api) DO UPDATE SET
+          title = excluded.title,
+          published_at = COALESCE(excluded.published_at, video_analytics.published_at),
+          views = excluded.views,
+          estimated_minutes_watched = excluded.estimated_minutes_watched,
+          average_view_duration_sec = excluded.average_view_duration_sec,
+          audience_watch_ratio_avg = COALESCE(excluded.audience_watch_ratio_avg, video_analytics.audience_watch_ratio_avg),
+          impressions = excluded.impressions,
+          impression_ctr = excluded.impression_ctr,
+          subscribers_gained = excluded.subscribers_gained,
+          likes = excluded.likes,
+          comments = excluded.comments,
+          shares = excluded.shares,
+          topic_tag = COALESCE(excluded.topic_tag, video_analytics.topic_tag),
+          language = COALESCE(excluded.language, video_analytics.language),
+          format = COALESCE(excluded.format, video_analytics.format),
+          verification_status = excluded.verification_status,
+          data_freshness = excluded.data_freshness,
+          retention_curve_json = CASE WHEN excluded.retention_curve_json != '[]' THEN excluded.retention_curve_json ELSE video_analytics.retention_curve_json END,
+          retrieved_at = excluded.retrieved_at`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.youtubeVideoId,
+        input.title,
+        input.publishedAt,
+        input.periodStart,
+        input.periodEnd,
+        input.sourceApi,
+        input.views,
+        input.estimatedMinutesWatched,
+        input.averageViewDurationSec,
+        input.audienceWatchRatioAvg,
+        input.impressions,
+        input.impressionCtr,
+        input.subscribersGained,
+        input.likes,
+        input.comments,
+        input.shares,
+        input.topicTag,
+        input.language,
+        input.format,
+        input.verificationStatus,
+        input.dataFreshness,
+        JSON.stringify(input.retentionCurve),
+        now
+      );
+    const row = this.getDb()
+      .prepare(`SELECT * FROM video_analytics WHERE channel_id = ? AND youtube_video_id = ? AND period_start = ? AND period_end = ? AND source_api = ?`)
+      .get(input.channelId, input.youtubeVideoId, input.periodStart, input.periodEnd, input.sourceApi) as Record<string, unknown>;
+    return mapVideoAnalyticsRow(row);
+  }
+
+  async listVideoAnalytics(userId: string, channelId: string): Promise<VideoAnalyticsRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM video_analytics WHERE user_id = ? AND channel_id = ? ORDER BY COALESCE(views, -1) DESC, retrieved_at DESC`)
+      .all(userId, channelId) as Record<string, unknown>[];
+    return rows.map(mapVideoAnalyticsRow);
+  }
+
+  async upsertAnalyticsMetricHistory(
+    input: Parameters<StorageRepository['upsertAnalyticsMetricHistory']>[0]
+  ): Promise<void> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const vid = input.youtubeVideoId ?? '';
+    this.getDb()
+      .prepare(
+        `INSERT INTO analytics_metric_history (
+          id, user_id, channel_id, youtube_video_id, metric_name, metric_value,
+          reporting_period_start, reporting_period_end, source_api, verification_status,
+          data_freshness, retrieved_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(channel_id, youtube_video_id, metric_name, reporting_period_start, reporting_period_end, source_api) DO UPDATE SET
+          metric_value = excluded.metric_value,
+          verification_status = excluded.verification_status,
+          data_freshness = excluded.data_freshness,
+          retrieved_at = excluded.retrieved_at`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        vid,
+        input.metricName,
+        input.metricValue,
+        input.reportingPeriodStart,
+        input.reportingPeriodEnd,
+        input.sourceApi,
+        input.verificationStatus,
+        input.dataFreshness,
+        now
+      );
+  }
+
+  async listAnalyticsMetricHistory(userId: string, channelId: string, limit = 120): Promise<AnalyticsMetricHistoryRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM analytics_metric_history WHERE user_id = ? AND channel_id = ? ORDER BY reporting_period_end DESC, metric_name ASC LIMIT ?`)
+      .all(userId, channelId, limit) as Record<string, unknown>[];
+    return rows.map(mapAnalyticsMetricHistoryRow);
+  }
+
+  async createAnalyticsInsight(
+    input: Parameters<StorageRepository['createAnalyticsInsight']>[0]
+  ): Promise<AnalyticsInsightRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO analytics_insights (
+          id, user_id, channel_id, insight_type, title, summary, evidence_json, sample_size,
+          confidence_label, is_deterministic, suggested_topic, correlation_warning,
+          confirmed_by_owner, status, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'proposed',?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.insightType,
+        input.title,
+        input.summary,
+        JSON.stringify(redactSensitiveData(input.evidence)),
+        input.sampleSize,
+        input.confidenceLabel,
+        input.isDeterministic ? 1 : 0,
+        input.suggestedTopic,
+        input.correlationWarning,
+        now,
+        now
+      );
+    const row = this.getDb().prepare(`SELECT * FROM analytics_insights WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapAnalyticsInsightRow(row);
+  }
+
+  async listAnalyticsInsights(userId: string, channelId: string): Promise<AnalyticsInsightRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM analytics_insights WHERE user_id = ? AND channel_id = ? ORDER BY created_at DESC`)
+      .all(userId, channelId) as Record<string, unknown>[];
+    return rows.map(mapAnalyticsInsightRow);
+  }
+
+  async updateAnalyticsInsightStatus(
+    userId: string,
+    channelId: string,
+    insightId: string,
+    status: 'confirmed' | 'dismissed'
+  ): Promise<AnalyticsInsightRecord | null> {
+    const now = new Date().toISOString();
+    const res = this.getDb()
+      .prepare(
+        `UPDATE analytics_insights SET status = ?, confirmed_by_owner = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? AND channel_id = ?`
+      )
+      .run(status, status === 'confirmed' ? 1 : 0, now, insightId, userId, channelId);
+    if (Number(res.changes ?? 0) === 0) return null;
+    const row = this.getDb().prepare(`SELECT * FROM analytics_insights WHERE id = ?`).get(insightId) as Record<string, unknown>;
+    return mapAnalyticsInsightRow(row);
+  }
+
+  async createAnalyticsReport(
+    input: Parameters<StorageRepository['createAnalyticsReport']>[0]
+  ): Promise<AnalyticsReportRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO analytics_reports (
+          id, user_id, channel_id, report_type, period_start, period_end, summary_json,
+          is_deterministic, source_note, created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.channelId,
+        input.reportType,
+        input.periodStart,
+        input.periodEnd,
+        JSON.stringify(redactSensitiveData(input.summary)),
+        input.isDeterministic ? 1 : 0,
+        input.sourceNote,
+        now
+      );
+    const row = this.getDb().prepare(`SELECT * FROM analytics_reports WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapAnalyticsReportRow(row);
+  }
+
+  async listAnalyticsReports(userId: string, channelId: string, limit = 20): Promise<AnalyticsReportRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM analytics_reports WHERE user_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, channelId, limit) as Record<string, unknown>[];
+    return rows.map(mapAnalyticsReportRow);
+  }
+
+  // Phase 8: Credential Vault, Health & Provider Selection
+  async listIntegrationCredentials(userId: string): Promise<StoredCredentialSummary[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM integration_credentials WHERE user_id = ? ORDER BY integration_id ASC`)
+      .all(userId) as Record<string, unknown>[];
+    return rows.map(mapStoredCredentialSummaryRow);
+  }
+
+  async getIntegrationCredentialSummary(userId: string, integrationId: string): Promise<StoredCredentialSummary | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM integration_credentials WHERE user_id = ? AND integration_id = ?`)
+      .get(userId, integrationId) as Record<string, unknown> | undefined;
+    return row ? mapStoredCredentialSummaryRow(row) : null;
+  }
+
+  async getIntegrationCredentialWithSecret(
+    userId: string,
+    integrationId: string
+  ): Promise<{ summary: StoredCredentialSummary; encryptedPayload: string } | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM integration_credentials WHERE user_id = ? AND integration_id = ?`)
+      .get(userId, integrationId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      summary: mapStoredCredentialSummaryRow(row),
+      encryptedPayload: String(row.encrypted_payload)
+    };
+  }
+
+  async upsertIntegrationCredential(
+    input: Parameters<StorageRepository['upsertIntegrationCredential']>[0]
+  ): Promise<{ status: 'saved'; credential: StoredCredentialSummary } | { status: 'version_conflict'; currentVersion: number }> {
+    const db = this.getDb();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db
+        .prepare(`SELECT * FROM integration_credentials WHERE user_id = ? AND integration_id = ?`)
+        .get(input.userId, input.integrationId) as Record<string, unknown> | undefined;
+
+      if (existing) {
+        const currentVersion = Number(existing.version_number ?? 1);
+        if (input.expectedVersionNumber !== undefined && input.expectedVersionNumber !== currentVersion) {
+          db.exec('ROLLBACK');
+          return { status: 'version_conflict', currentVersion };
+        }
+        db.prepare(
+          `UPDATE integration_credentials SET
+             category = ?, provider_name = ?, secret_kind = ?, masked_identifier = ?, last_four = ?,
+             encrypted_payload = ?, key_version = ?, version_number = ?, expires_at = ?, rotation_reminder_at = ?,
+             health_state = ?, pricing_classification = ?, owner_authorized = ?, updated_at = ?
+           WHERE user_id = ? AND integration_id = ?`
+        ).run(
+          input.category,
+          input.providerName,
+          input.secretKind,
+          input.maskedIdentifier,
+          input.lastFour,
+          input.encryptedPayload,
+          input.keyVersion,
+          currentVersion + 1,
+          input.expiresAt,
+          input.rotationReminderAt,
+          input.healthState,
+          input.pricingClassification,
+          input.ownerAuthorized ? 1 : 0,
+          now,
+          input.userId,
+          input.integrationId
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO integration_credentials (
+            id, user_id, integration_id, category, provider_name, secret_kind, masked_identifier, last_four,
+            encrypted_payload, key_version, version_number, expires_at, rotation_reminder_at, health_state,
+            quota_state, pricing_classification, owner_authorized, created_at, updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,'unknown',?,?,?,?)`
+        ).run(
+          crypto.randomUUID(),
+          input.userId,
+          input.integrationId,
+          input.category,
+          input.providerName,
+          input.secretKind,
+          input.maskedIdentifier,
+          input.lastFour,
+          input.encryptedPayload,
+          input.keyVersion,
+          input.expiresAt,
+          input.rotationReminderAt,
+          input.healthState,
+          input.pricingClassification,
+          input.ownerAuthorized ? 1 : 0,
+          now,
+          now
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO integration_credential_history (id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`
+      ).run(
+        crypto.randomUUID(),
+        input.userId,
+        input.integrationId,
+        input.action,
+        input.actor,
+        input.keyVersion,
+        input.maskedIdentifier,
+        input.healthState,
+        input.note ? redactString(input.note) : null,
+        now
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    const row = db
+      .prepare(`SELECT * FROM integration_credentials WHERE user_id = ? AND integration_id = ?`)
+      .get(input.userId, input.integrationId) as Record<string, unknown>;
+    return { status: 'saved', credential: mapStoredCredentialSummaryRow(row) };
+  }
+
+  async updateIntegrationCredentialHealth(
+    input: Parameters<StorageRepository['updateIntegrationCredentialHealth']>[0]
+  ): Promise<StoredCredentialSummary | null> {
+    const db = this.getDb();
+    const existing = await this.getIntegrationCredentialSummary(input.userId, input.integrationId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE integration_credentials SET
+         health_state = ?,
+         quota_state = COALESCE(?, quota_state),
+         last_error_category = ?,
+         last_error_message = ?,
+         last_verified_at = CASE WHEN ? = 1 THEN ? ELSE last_verified_at END,
+         last_successful_op_at = CASE WHEN ? = 1 THEN ? ELSE last_successful_op_at END,
+         last_failure_at = CASE WHEN ? = 1 THEN ? ELSE last_failure_at END,
+         updated_at = ?
+       WHERE user_id = ? AND integration_id = ?`
+    ).run(
+      input.healthState,
+      input.quotaState ?? null,
+      input.errorCategory !== undefined ? input.errorCategory : existing.lastErrorCategory,
+      input.errorMessage !== undefined ? (input.errorMessage ? redactString(input.errorMessage) : null) : existing.lastErrorMessage,
+      input.markVerified ? 1 : 0,
+      now,
+      input.markSuccessOp ? 1 : 0,
+      now,
+      input.markFailure ? 1 : 0,
+      now,
+      now,
+      input.userId,
+      input.integrationId
+    );
+    db.prepare(
+      `INSERT INTO integration_health_snapshots (id, user_id, integration_id, health_state, latency_ms, error_category, quota_state, checked_at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(
+      crypto.randomUUID(),
+      input.userId,
+      input.integrationId,
+      input.healthState,
+      input.latencyMs ?? null,
+      input.errorCategory ?? null,
+      input.quotaState ?? existing.quotaState,
+      now
+    );
+    db.prepare(
+      `INSERT INTO integration_credential_history (id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      crypto.randomUUID(),
+      input.userId,
+      input.integrationId,
+      input.markFailure ? 'verification_failed' : 'verified',
+      input.actor,
+      existing.keyVersion,
+      existing.maskedIdentifier,
+      input.healthState,
+      input.note ? redactString(input.note) : null,
+      now
+    );
+    return this.getIntegrationCredentialSummary(input.userId, input.integrationId);
+  }
+
+  async deleteIntegrationCredential(
+    userId: string,
+    integrationId: string,
+    actor: string,
+    action: 'deleted' | 'disconnected' = 'deleted'
+  ): Promise<boolean> {
+    const db = this.getDb();
+    const existing = await this.getIntegrationCredentialSummary(userId, integrationId);
+    if (!existing) return false;
+    const now = new Date().toISOString();
+    const res = db
+      .prepare(`DELETE FROM integration_credentials WHERE user_id = ? AND integration_id = ?`)
+      .run(userId, integrationId);
+    if (Number(res.changes ?? 0) === 0) return false;
+    db.prepare(
+      `INSERT INTO integration_credential_history (id, user_id, integration_id, action, actor, key_version, masked_identifier, health_state, note, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      crypto.randomUUID(),
+      userId,
+      integrationId,
+      action,
+      actor,
+      existing.keyVersion,
+      existing.maskedIdentifier,
+      'NOT_CONFIGURED',
+      action === 'disconnected' ? 'Integration disconnected and encrypted secret removed' : 'Encrypted secret permanently deleted',
+      now
+    );
+    return true;
+  }
+
+  async listCredentialHistory(userId: string, limit = 100): Promise<CredentialHistoryRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM integration_credential_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, limit) as Record<string, unknown>[];
+    return rows.map(mapCredentialHistoryRow);
+  }
+
+  async getProviderSelectionPolicy(userId: string, featureKey: string): Promise<ProviderSelectionPolicyRecord | null> {
+    const row = this.getDb()
+      .prepare(`SELECT * FROM provider_selection_policies WHERE user_id = ? AND feature_key = ?`)
+      .get(userId, featureKey) as Record<string, unknown> | undefined;
+    return row ? mapProviderSelectionPolicyRow(row) : null;
+  }
+
+  async listProviderSelectionPolicies(userId: string): Promise<ProviderSelectionPolicyRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM provider_selection_policies WHERE user_id = ? ORDER BY feature_key ASC`)
+      .all(userId) as Record<string, unknown>[];
+    return rows.map(mapProviderSelectionPolicyRow);
+  }
+
+  async upsertProviderSelectionPolicy(
+    userId: string,
+    featureKey: string,
+    input: ProviderSelectionPolicyInput & { activeProviderId?: string | null }
+  ): Promise<ProviderSelectionPolicyRecord> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    this.getDb()
+      .prepare(
+        `INSERT INTO provider_selection_policies (
+          id, user_id, feature_key, primary_provider_id, backup_providers_json, allowed_providers_json,
+          priority_order_json, automatic_failover, max_retries, quota_limit, privacy_requirement,
+          active_provider_id, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(user_id, feature_key) DO UPDATE SET
+          primary_provider_id = excluded.primary_provider_id,
+          backup_providers_json = excluded.backup_providers_json,
+          allowed_providers_json = excluded.allowed_providers_json,
+          priority_order_json = excluded.priority_order_json,
+          automatic_failover = excluded.automatic_failover,
+          max_retries = excluded.max_retries,
+          quota_limit = excluded.quota_limit,
+          privacy_requirement = excluded.privacy_requirement,
+          active_provider_id = COALESCE(excluded.active_provider_id, provider_selection_policies.active_provider_id),
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        userId,
+        featureKey,
+        input.primaryProviderId,
+        JSON.stringify(input.backupProviders),
+        JSON.stringify(input.allowedProviders),
+        JSON.stringify(input.priorityOrder),
+        input.automaticFailover ? 1 : 0,
+        input.maxRetries,
+        input.quotaLimit ?? null,
+        input.privacyRequirement,
+        input.activeProviderId !== undefined ? input.activeProviderId : input.primaryProviderId,
+        now
+      );
+    return (await this.getProviderSelectionPolicy(userId, featureKey))!;
+  }
+
+  async recordProviderSwitchEvent(
+    input: Parameters<StorageRepository['recordProviderSwitchEvent']>[0]
+  ): Promise<ProviderSwitchEventRecord> {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.getDb()
+      .prepare(
+        `INSERT INTO provider_switch_events (
+          id, user_id, feature_key, previous_provider_id, new_provider_id, reason,
+          cost_classification, authorization_decision, result, created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.featureKey,
+        input.previousProviderId,
+        input.newProviderId,
+        redactString(input.reason),
+        input.costClassification,
+        input.authorizationDecision,
+        input.result,
+        now
+      );
+    const row = this.getDb().prepare(`SELECT * FROM provider_switch_events WHERE id = ?`).get(id) as Record<string, unknown>;
+    return mapProviderSwitchEventRow(row);
+  }
+
+  async listProviderSwitchEvents(userId: string, limit = 100): Promise<ProviderSwitchEventRecord[]> {
+    const rows = this.getDb()
+      .prepare(`SELECT * FROM provider_switch_events WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, limit) as Record<string, unknown>[];
+    return rows.map(mapProviderSwitchEventRow);
   }
 }

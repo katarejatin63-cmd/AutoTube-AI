@@ -26,7 +26,8 @@ export type RefreshTokenStatus = z.infer<typeof RefreshTokenStatusSchema>;
 export const StartYoutubeOAuthSchema = z.object({
   channelProfileId: z.string().uuid(),
   forceConsent: z.boolean().default(false),
-  includeUploadScope: z.boolean().default(false)
+  includeUploadScope: z.boolean().default(false),
+  includeAnalyticsScope: z.boolean().default(false)
 });
 
 export const BootstrapOwnerSchema = z.object({

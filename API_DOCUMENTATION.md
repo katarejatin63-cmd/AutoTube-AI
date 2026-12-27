@@ -1,9 +1,26 @@
-# API_DOCUMENTATION.md — Cloud API Contracts (Phase 7.1)
+# API_DOCUMENTATION.md — Cloud API Contracts (Phase 8)
 
 Base path: `/api/v1` (plus `/api/health`).
 - Owner routes: `Authorization: Bearer <sessionToken>`.
 - Bootstrap: `X-Bootstrap-Token` | Worker: `X-Worker-Token` | Scheduler: `X-Scheduler-Token`.
 - Global JSON body limit: `100 KB`. Route-scoped caps apply **strictly** to `POST /api/v1/media/assets/upload` (`7 MB`) and `POST /api/v1/workers/render-jobs/:id/upload-output` (`65 MB`).
+
+## Analytics Intelligence Engine (`/api/v1/analytics`) *(Owner Auth — Phase 8)*
+- `GET /api/v1/analytics/:channelId/overview` — Returns latest channel snapshot, historical snapshots, per-video metrics (`impressions`/`impressionCtr` as honest `null` when unavailable), daily series, deterministic insights, reports, sync jobs, freshness, and topic/format/language breakdowns.
+- `POST /api/v1/analytics/:channelId/sync` — Runs idempotent YouTube Analytics API v2 `reports.query` + Data API v3 `videos.list` sync (optional `includeRetentionForVideoIds`); blocks with `409 MISSING_ANALYTICS_SCOPE` or `QUOTA_EXHAUSTED` cleanly.
+- `POST /api/v1/analytics/:channelId/insights/generate` — Generates deterministic rule-based insights (`isDeterministic: true`, minimum `3` video threshold, correlation warning).
+- `POST /api/v1/analytics/:channelId/insights/:insightId/confirm` & `/dismiss` — Confirms insight (optionally persisting `verified_analytics_confirmed` memory into Channel Brain) or dismisses it.
+- `GET /api/v1/analytics/:channelId/reports` & `GET /api/v1/analytics/:channelId/videos/:videoId/retention` — Retrieves saved reports or per-video `elapsedVideoTimeRatio` retention curve points.
+
+## Integrations & Credential Center (`/api/v1/integrations`) *(Owner Auth — Phase 8)*
+- `GET /api/v1/integrations/catalogue` — Returns allowlisted `INTEGRATION_CATALOGUE`, `FEATURE_DEPENDENCY_MAP`, and `validateIntegrationCatalogue()` result.
+- `GET /api/v1/integrations/vault` & `/infrastructure` — Strictly returns masked metadata (`StoredCredentialSummary`) + read-only infrastructure secret statuses; **zero plaintext secrets ever returned**.
+- `GET /api/v1/integrations/health`, `/dependencies`, `/history`, `/pricing` — 12-state health overview, 9-feature dependency readiness, redacted lifecycle/switch/security history, and INR 0 pricing governance matrix.
+- `POST /api/v1/integrations/vault/rotate-key` — Re-encrypts stored vault credentials under a new 256-bit key and version tag (defined before `:integrationId` param routes).
+- `POST /api/v1/integrations/vault/:integrationId` & `PUT .../vault/:integrationId` — Stores or replaces encrypted `v2:<keyVersion>:` credential with optimistic concurrency (`409 CONCURRENT_MODIFICATION`), rejecting infrastructure keys (`403 INFRASTRUCTURE_SECRET_PROTECTED`) and `PAID`/`UNKNOWN` providers (`403 COST_POLICY_BLOCKED`).
+- `POST /api/v1/integrations/vault/:integrationId/upload` — Parses validated `google_oauth_client_json` / `service_api_key_json` in memory (`rawFileRetained: false`), rejecting `.zip`/`.env`/scripts/binary/`refresh_token`/extra fields.
+- `POST /api/v1/integrations/vault/:integrationId/verify`, `/disconnect`, `DELETE .../vault/:integrationId` — Runs non-destructive provider probe (respecting expiration and `AI_EXTERNAL_PROVIDERS_VERIFIED`) or clears stored secrets.
+- `GET /api/v1/integrations/selection`, `GET/PUT /api/v1/integrations/selection/:featureKey`, `POST .../selection/:featureKey/resolve` — Manages zero-cost selection/failover policies (`403` on `PAID`/`UNKNOWN`), evaluates eligible configured free providers, logs `provider_switch_events`, and pauses safely (`409`) if no free fallback remains.
 
 ## Privacy, Disclosures, Persistent Consent & Data Deletion (`/api/v1/privacy`) *(Phase 7.1)*
 - `GET /api/v1/privacy/disclosures` — Returns YouTube Terms of Service (`https://www.youtube.com/t/terms`), Google Privacy Policy (`https://policies.google.com/privacy`), data accessed/stored/external providers, OAuth scopes, retention policy, and V1 single-owner personal app disclosure.

@@ -5,15 +5,20 @@ import { redactString, type HealthStatusResponse } from '@autotube/shared';
 import type { AppConfig } from './config.js';
 import type { StorageRepository } from './db/types.js';
 import { GoogleYouTubeService, type FetchLike } from './integrations/googleYouTubeService.js';
+import { CredentialVaultService } from './integrations/credentialVault.js';
+import { ProviderSelectionEngine } from './integrations/providerSelectionEngine.js';
 import { YouTubeUploadProvider } from './integrations/youtubeUploadProvider.js';
+import { YouTubeAnalyticsService } from './analytics/youtubeAnalyticsService.js';
 import { AiProviderGateway } from './ai/aiGateway.js';
 import type { AiInferenceProvider } from './ai/providerAdapter.js';
 import type { DnsLookupFn, ResearchFetchLike } from './research/researchEngine.js';
 import { createAiRouter } from './routes/ai.js';
+import { createAnalyticsRouter } from './routes/analytics.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createBrainRouter } from './routes/brain.js';
 import { createChannelsRouter } from './routes/channels.js';
 import { createContentRouter } from './routes/content.js';
+import { createIntegrationsRouter } from './routes/integrations.js';
 import { createMediaRouter } from './routes/media.js';
 import { createPrivacyRouter } from './routes/privacy.js';
 import { createPublishingRouter } from './routes/publishing.js';
@@ -198,6 +203,37 @@ export function createApp({
   );
   app.use('/api/v1/skills', createSkillsRouter({ config, repo, logger, skillFetchImpl, gateway: aiGateway }));
   app.use('/api/v1/youtube', createYoutubeRouter(repo, logger, youtubeService));
+  const analyticsService = new YouTubeAnalyticsService({
+    repo,
+    youtubeService,
+    logger,
+    fetchImpl
+  });
+  const credentialVault = new CredentialVaultService({
+    config,
+    repo,
+    logger,
+    fetchImpl
+  });
+  const selectionEngine = new ProviderSelectionEngine({
+    config,
+    repo,
+    logger
+  });
+  app.use(
+    '/api/v1/analytics',
+    createAnalyticsRouter({ repo, logger, analyticsService })
+  );
+  app.use(
+    '/api/v1/integrations',
+    createIntegrationsRouter({
+      config,
+      repo,
+      logger,
+      vault: credentialVault,
+      selectionEngine
+    })
+  );
   app.use(
     '/api/v1/privacy',
     createPrivacyRouter({ repo, logger, youtubeService, storage: storageAdapter })
