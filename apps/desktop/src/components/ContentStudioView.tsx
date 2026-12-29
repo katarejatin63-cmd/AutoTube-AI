@@ -599,7 +599,7 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                 )}
                 {p.blocked && (
                   <div style={{ marginTop: 6 }}>
-                    <div style={{ color: '#f87171', fontSize: 11, marginBottom: 4 }}>
+                    <div style={{ color: 'var(--status-err)', fontSize: 11, marginBottom: 4 }}>
                       <ShieldAlert size={12} /> {p.blockedReason}
                     </div>
                     <button
@@ -720,7 +720,7 @@ export function ContentStudioView({ channels }: ContentStudioViewProps) {
                   </div>
                 )}
                 {currentResearch.conflicts.length > 0 && (
-                  <div style={{ fontSize: 12, color: '#fbbf24', marginBottom: 6 }}>
+                  <div style={{ fontSize: 12, color: 'var(--status-warn)', marginBottom: 6 }}>
                     <strong>Conflicts:</strong> {currentResearch.conflicts.join(' • ')}
                   </div>
                 )}

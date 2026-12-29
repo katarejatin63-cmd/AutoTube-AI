@@ -426,7 +426,7 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
                           Transfer: {pct}
                         </div>
                         {j.errorMessage && (
-                          <div style={{ color: '#f87171', fontSize: 11 }}>{j.errorCode}: {j.errorMessage}</div>
+                          <div style={{ color: 'var(--status-err)', fontSize: 11 }}>{j.errorCode}: {j.errorMessage}</div>
                         )}
                       </td>
                       <td className="mono" style={{ fontSize: 11 }}>
@@ -515,7 +515,7 @@ export function PublishingCalendarView({ channels, onRefreshDashboard }: Publish
           </div>
         )}
         {pendingApproveJob && (
-          <div className="card" style={{ marginTop: 14, border: '1px solid #38bdf8' }}>
+          <div className="card" style={{ marginTop: 14, border: '1px solid var(--status-info-border)' }}>
             <h4 className="card-title" style={{ marginBottom: 8 }}>
               Explicit Pre-Upload Confirmation Summary (Revision #{pendingApproveJob.metadataRevision})
             </h4>

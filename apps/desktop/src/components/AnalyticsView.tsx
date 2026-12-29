@@ -453,7 +453,7 @@ export function AnalyticsView({ channels, onRefreshDashboard }: AnalyticsViewPro
                           style={{
                             flex: 1,
                             height: `${pct}%`,
-                            background: 'linear-gradient(180deg, #3b82f6, #8b5cf6)',
+                            background: 'var(--accent-blue)',
                             borderRadius: '3px 3px 0 0'
                           }}
                         />
