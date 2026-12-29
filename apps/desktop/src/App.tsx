@@ -43,28 +43,56 @@ import { ShieldView } from './components/ShieldView';
 import { SkillsManagerView } from './components/SkillsManagerView';
 import type { NavSection } from './types';
 
+type NavGroupId = 'workspace' | 'production' | 'operations' | 'system';
+
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
   phaseBadge?: string;
   icon: typeof LayoutDashboard;
+  group: NavGroupId;
 }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'channels', label: 'Connected Channels', icon: Youtube },
-  { id: 'channel_brain', label: 'Channel Brain', icon: Brain },
-  { id: 'content_planner', label: 'AI Content Studio', icon: Sparkles },
-  { id: 'media_studio', label: 'Media Studio', phaseBadge: 'P5A', icon: Clapperboard },
-  { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P6', icon: Film },
-  { id: 'video_library', label: 'Video Library', phaseBadge: 'P6-7', icon: Film },
-  { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar },
-  { id: 'automation', label: 'Automation Control', icon: Activity },
-  { id: 'analytics', label: 'Analytics', phaseBadge: 'P8', icon: BarChart3 },
-  { id: 'integrations', label: 'Integrations & Credentials', phaseBadge: 'P8', icon: KeyRound },
-  { id: 'skills', label: 'AI Skills Manager', icon: Cpu },
-  { id: 'shield', label: 'AutoTube Shield', icon: Shield },
-  { id: 'privacy', label: 'Privacy & Terms', phaseBadge: 'P7.1', icon: FileCheck2 },
-  { id: 'settings', label: 'Settings', icon: Settings }
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'workspace' },
+  { id: 'channels', label: 'Connected Channels', icon: Youtube, group: 'workspace' },
+  { id: 'channel_brain', label: 'Channel Brain', icon: Brain, group: 'workspace' },
+  { id: 'content_planner', label: 'AI Content Studio', icon: Sparkles, group: 'production' },
+  { id: 'media_studio', label: 'Media Studio', phaseBadge: 'P5A', icon: Clapperboard, group: 'production' },
+  { id: 'video_studio', label: 'Video Studio', phaseBadge: 'P6', icon: Film, group: 'production' },
+  { id: 'video_library', label: 'Video Library', phaseBadge: 'P6-7', icon: Film, group: 'production' },
+  { id: 'calendar', label: 'Publishing Calendar', phaseBadge: 'P7', icon: Calendar, group: 'production' },
+  { id: 'automation', label: 'Automation Control', icon: Activity, group: 'operations' },
+  { id: 'analytics', label: 'Analytics', phaseBadge: 'P8', icon: BarChart3, group: 'operations' },
+  { id: 'integrations', label: 'Integrations & Credentials', phaseBadge: 'P8', icon: KeyRound, group: 'operations' },
+  { id: 'skills', label: 'AI Skills Manager', icon: Cpu, group: 'system' },
+  { id: 'shield', label: 'AutoTube Shield', icon: Shield, group: 'system' },
+  { id: 'privacy', label: 'Privacy & Terms', phaseBadge: 'P7.1', icon: FileCheck2, group: 'system' },
+  { id: 'settings', label: 'Settings', icon: Settings, group: 'system' }
 ];
+
+const NAV_GROUPS: Array<{ id: NavGroupId; label: string }> = [
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'production', label: 'Create & Publish' },
+  { id: 'operations', label: 'Operations' },
+  { id: 'system', label: 'System' }
+];
+
+const NAV_DESCRIPTIONS: Record<NavSection, string> = {
+  overview: 'A clear view of channel health, production activity, and system readiness.',
+  channels: 'Connect and verify the YouTube channels that power your workspace.',
+  channel_brain: 'Shape the topics, memory, and guardrails that guide each channel.',
+  content_planner: 'Research topics, develop scripts, and move ideas through production.',
+  media_studio: 'Prepare voice, visual assets, subtitles, and media production jobs.',
+  video_studio: 'Create render manifests and monitor video production readiness.',
+  video_library: 'Review the videos and production artifacts created for your channels.',
+  calendar: 'Review approvals, schedules, and upcoming publishing activity.',
+  automation: 'Manage bounded worker activity and channel automation controls.',
+  analytics: 'Understand channel performance using authorized YouTube analytics data.',
+  integrations: 'Review credential health and configure verified provider connections.',
+  skills: 'Inspect the approved AI skills available to your content workflows.',
+  shield: 'Monitor AutoTube Shield events, policies, and emergency controls.',
+  privacy: 'Review the consent, privacy, and YouTube policy commitments in this app.',
+  settings: 'Configure the verified Cloud API connection and desktop runtime behavior.'
+};
 
 export function App() {
   const [section, setSection] = useState<NavSection>('overview');
@@ -255,24 +283,30 @@ export function App() {
           </div>
         </div>
 
-        <nav className="nav-group">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-btn ${section === item.id ? 'active' : ''}`}
-                onClick={() => setSection(item.id)}
-              >
-                <span className="nav-btn-left">
-                  <Icon size={15} />
-                  <span>{item.label}</span>
-                </span>
-                {item.phaseBadge && <span className="phase-tag">{item.phaseBadge}</span>}
-              </button>
-            );
-          })}
+        <nav className="nav-group" aria-label="Primary navigation">
+          {NAV_GROUPS.map((group) => (
+            <div className="nav-section" key={group.id}>
+              <div className="nav-section-label">{group.label}</div>
+              {NAV_ITEMS.filter((item) => item.group === group.id).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`nav-btn ${section === item.id ? 'active' : ''}`}
+                    onClick={() => setSection(item.id)}
+                    aria-current={section === item.id ? 'page' : undefined}
+                  >
+                    <span className="nav-btn-left">
+                      <Icon size={15} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.phaseBadge && <span className="phase-tag">{item.phaseBadge}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div style={{ marginTop: 'auto', paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}>
@@ -290,7 +324,12 @@ export function App() {
 
       <div className="main-column">
         <header className="topbar">
-          <div className="topbar-title">{activeNav?.label}</div>
+          <div className="topbar-copy">
+            <div className="topbar-title">{activeNav?.label}</div>
+            <div className="topbar-description">
+              {activeNav ? NAV_DESCRIPTIONS[activeNav.id] : 'AutoTube AI workspace'}
+            </div>
+          </div>
           <div className="topbar-status">
             {health ? (
               <span className={`badge ${health.database.connected ? 'ok' : 'err'}`}>

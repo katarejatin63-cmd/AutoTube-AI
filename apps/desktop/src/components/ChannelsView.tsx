@@ -423,7 +423,7 @@ export function ChannelsView({ channels, onRefresh }: ChannelsViewProps) {
                             </div>
                           )}
                           {ch.oauthErrorMessage && (
-                            <div style={{ color: '#f87171', fontSize: 11 }}>{ch.oauthErrorMessage}</div>
+                            <div style={{ color: 'var(--status-err)', fontSize: 11 }}>{ch.oauthErrorMessage}</div>
                           )}
                         </div>
                       </td>

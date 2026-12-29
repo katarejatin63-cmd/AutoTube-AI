@@ -219,7 +219,7 @@ export function AutomationView({ channels, tasks, onRefresh }: AutomationViewPro
                       <td>
                         <div>{task.objective}</div>
                         {task.errorInfo && (
-                          <div style={{ color: '#f87171', fontSize: 12 }}>{task.errorInfo}</div>
+                          <div style={{ color: 'var(--status-err)', fontSize: 12 }}>{task.errorInfo}</div>
                         )}
                       </td>
                       <td className="mono">{task.triggerSource}</td>

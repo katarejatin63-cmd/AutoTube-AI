@@ -183,7 +183,7 @@ function createSplashWindow(): BrowserWindow | null {
     resizable: false,
     transparent: false,
     alwaysOnTop: true,
-    backgroundColor: '#060912',
+    backgroundColor: '#f7f8fc',
     title: 'AutoTube AI',
     icon: resolveBrandAssetPath(process.platform === 'win32' ? 'icon.ico' : 'logo.png'),
     webPreferences: {
@@ -194,8 +194,8 @@ function createSplashWindow(): BrowserWindow | null {
   });
   const imgTag = fs.existsSync(splashPng)
     ? `<img src="file:///${splashPng.replace(/\\/g, '/')}" style="width:640px;height:360px;display:block;" alt="AutoTube AI" />`
-    : `<div style="color:#eef2ff;font-family:Segoe UI,sans-serif;text-align:center;padding-top:150px;font-size:24px;font-weight:700;">AUTOTUBE AI</div>`;
-  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><body style="margin:0;overflow:hidden;background:#060912;">${imgTag}</body></html>`)}`);
+    : `<div style="color:#171923;font-family:Segoe UI,sans-serif;text-align:center;padding-top:150px;font-size:24px;font-weight:700;">AUTOTUBE AI</div>`;
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><body style="margin:0;overflow:hidden;background:#f7f8fc;">${imgTag}</body></html>`)}`);
   return win;
 }
 
@@ -300,7 +300,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 680,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#090b10',
+    backgroundColor: '#f7f8fc',
     title: 'AutoTube AI — Autonomous YouTube Intelligence & Video Production',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
